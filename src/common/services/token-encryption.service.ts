@@ -21,7 +21,7 @@ export class TokenEncryptionService {
     let encrypted = cipher.update(text, 'utf8', 'hex');
     encrypted += cipher.final('hex');
     const authTag = cipher.getAuthTag();
-    return \`\${iv.toString('hex')}:\${authTag.toString('hex')}:\${encrypted}\`;
+    return `${iv.toString('hex')}:${authTag.toString('hex')}:${encrypted}`;
   }
 
   decrypt(encryptedText: string): string {
