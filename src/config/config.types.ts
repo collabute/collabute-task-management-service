@@ -1,0 +1,72 @@
+import { z } from 'zod';
+
+// URL validator that handles both URL strings and protocol-relative URLs
+const urlString = () =>
+  z
+    .string()
+    .transform((url: string) => {
+      if (url.startsWith('//')) return `https:${url}`;
+      return url;
+    })
+    .pipe(z.string().url());
+
+const optionalUrlString = () =>
+  z
+    .string()
+    .optional()
+    .transform((url: string | undefined) => {
+      if (!url) return undefined;
+      if (url.startsWith('//')) return `https:${url}`;
+      return url;
+    })
+    .pipe(z.string().url().optional());
+
+export const envSchema = z.object({
+  // Server
+  PORT: z.coerce.number().default(3004),
+  NODE_ENV: z
+    .enum(['development', 'production', 'test'])
+    .default('development'),
+
+  // Database
+  DATABASE_URL: urlString(),
+
+  // Redis
+  REDIS_URL: urlString(),
+
+  // Token Encryption
+  ENCRYPTION_KEY: z.string().min(32),
+
+  // Linear OAuth
+  LINEAR_CLIENT_ID: z.string().optional(),
+  LINEAR_CLIENT_SECRET: z.string().optional(),
+
+  // URLs
+  APP_URL: optionalUrlString().default('http://localhost:3004'),
+  FRONTEND_URL: optionalUrlString().default('http://localhost:3001'),
+
+  // CORS
+  CORS_ORIGINS: z.string().optional(),
+
+  // Inngest
+  INNGEST_EVENT_KEY: z.string().optional(),
+  INNGEST_SIGNING_KEY: z.string().optional(),
+});
+
+export type EnvConfig = z.infer<typeof envSchema>;
+
+export const validateEnv = () => {
+  const parsed = envSchema.safeParse(process.env);
+
+  if (!parsed.success) {
+    console.error('Environment validation failed:');
+    console.error(parsed.error.format());
+    throw new Error('Invalid environment variables');
+  }
+
+  return parsed.data;
+};
+
+export const loadConfig = (): EnvConfig => {
+  return validateEnv();
+};

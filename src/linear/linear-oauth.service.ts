@@ -1,0 +1,147 @@
+import { BadRequestException, Injectable, Logger } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
+import { eq } from 'drizzle-orm';
+import { TokenEncryptionService } from '../common';
+import { DrizzleService, linearIdentities, linearTeams, linearWorkspaces, organizations, taskLinearIssues } from '../database';
+import type { LinearGraphQLResponse, LinearOAuthTokenResponse, LinearWorkspaceStatus, ViewerQueryResponse } from './linear.types';
+
+@Injectable()
+export class LinearOAuthService {
+  private readonly logger = new Logger(LinearOAuthService.name);
+  private readonly clientId: string;
+  private readonly clientSecret: string;
+  private readonly redirectUri: string;
+
+  constructor(
+    private readonly configService: ConfigService,
+    private readonly drizzle: DrizzleService,
+    private readonly tokenEncryption: TokenEncryptionService,
+  ) {
+    this.clientId = this.configService.get<string>('LINEAR_CLIENT_ID') ?? '';
+    this.clientSecret = this.configService.get<string>('LINEAR_CLIENT_SECRET') ?? '';
+    const appUrl = this.configService.get<string>('APP_URL') ?? 'http://localhost:3004';
+    this.redirectUri = `${appUrl}/api/linear/oauth/callback`;
+  }
+
+  getInstallUrl(organizationId: string): string {
+    const scopes = ['read', 'write'].join(',');
+    const params = new URLSearchParams({
+      client_id: this.clientId,
+      redirect_uri: this.redirectUri,
+      response_type: 'code',
+      scope: scopes,
+      state: organizationId,
+    });
+    return `https://linear.app/oauth/authorize?${params.toString()}`;
+  }
+
+  async handleCallback(code: string, organizationId: string): Promise<void> {
+    const tokenResponse = await fetch('https://api.linear.app/oauth/token', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        client_id: this.clientId,
+        client_secret: this.clientSecret,
+        code,
+        redirect_uri: this.redirectUri,
+        grant_type: 'authorization_code',
+      }),
+    });
+
+    if (!tokenResponse.ok) {
+      const errorText = await tokenResponse.text();
+      this.logger.error('Linear OAuth token exchange failed', errorText);
+      throw new BadRequestException('Failed to exchange code for token');
+    }
+
+    const tokenData = (await tokenResponse.json()) as LinearOAuthTokenResponse;
+    if (!tokenData.access_token) {
+      throw new BadRequestException('No access token received from Linear');
+    }
+
+    const viewerResponse = await fetch('https://api.linear.app/graphql', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${tokenData.access_token}`,
+      },
+      body: JSON.stringify({
+        query: `query { viewer { id name email organization { id name urlKey } } }`,
+      }),
+    });
+
+    const viewerData = (await viewerResponse.json()) as LinearGraphQLResponse<ViewerQueryResponse>;
+    if (viewerData.errors || !viewerData.data?.viewer) {
+      this.logger.error('Failed to fetch Linear viewer info', viewerData.errors);
+      throw new BadRequestException('Failed to fetch Linear organization info');
+    }
+
+    const { viewer } = viewerData.data;
+    const linearOrg = viewer.organization;
+
+    const [organization] = await this.drizzle.db.select().from(organizations).where(eq(organizations.id, organizationId)).limit(1);
+    if (!organization) {
+      throw new BadRequestException('Organization not found');
+    }
+
+    const [existingWorkspace] = await this.drizzle.db.select().from(linearWorkspaces).where(eq(linearWorkspaces.linearOrganizationId, linearOrg.id)).limit(1);
+    if (existingWorkspace && existingWorkspace.organizationId !== organizationId) {
+      throw new BadRequestException('Linear organization already connected to another organization');
+    }
+
+    const tokenExpiresAt = tokenData.expires_in ? new Date(Date.now() + tokenData.expires_in * 1000) : new Date(Date.now() + 24 * 60 * 60 * 1000);
+    const encryptedToken = this.tokenEncryption.encrypt(tokenData.access_token);
+
+    if (existingWorkspace) {
+      await this.drizzle.db.update(linearWorkspaces).set({ linearOrganizationName: linearOrg.name, accessToken: encryptedToken, tokenExpiresAt }).where(eq(linearWorkspaces.linearOrganizationId, linearOrg.id));
+    } else {
+      await this.drizzle.db.insert(linearWorkspaces).values({ linearOrganizationId: linearOrg.id, linearOrganizationName: linearOrg.name, accessToken: encryptedToken, tokenExpiresAt, organizationId });
+    }
+
+    this.logger.log(`Linear workspace ${linearOrg.name} connected to org ${organizationId}`);
+  }
+
+  async disconnect(organizationId: string): Promise<void> {
+    const [workspace] = await this.drizzle.db.select().from(linearWorkspaces).where(eq(linearWorkspaces.organizationId, organizationId)).limit(1);
+    if (!workspace) {
+      throw new BadRequestException('No Linear workspace connected');
+    }
+
+    await this.drizzle.db.transaction(async (tx) => {
+      await tx.delete(taskLinearIssues).where(eq(taskLinearIssues.workspaceId, workspace.id));
+      await tx.delete(linearIdentities).where(eq(linearIdentities.workspaceId, workspace.id));
+      await tx.delete(linearTeams).where(eq(linearTeams.workspaceId, workspace.id));
+      await tx.delete(linearWorkspaces).where(eq(linearWorkspaces.id, workspace.id));
+    });
+
+    this.logger.log(`Linear workspace disconnected from org ${organizationId}`);
+  }
+
+  async getWorkspaceStatus(organizationId: string): Promise<LinearWorkspaceStatus> {
+    const [workspace] = await this.drizzle.db.select().from(linearWorkspaces).where(eq(linearWorkspaces.organizationId, organizationId)).limit(1);
+    if (!workspace) return { isConnected: false };
+    return {
+      isConnected: true,
+      organizationName: workspace.linearOrganizationName,
+      defaultTeamId: workspace.defaultTeamId ?? undefined,
+      defaultTeamName: workspace.defaultTeamName ?? undefined,
+      installedAt: workspace.createdAt,
+    };
+  }
+
+  async getWorkspace(organizationId: string) {
+    const [workspace] = await this.drizzle.db.select().from(linearWorkspaces).where(eq(linearWorkspaces.organizationId, organizationId)).limit(1);
+    return workspace ?? null;
+  }
+
+  async setDefaultTeam(organizationId: string, teamId: string, teamName: string): Promise<void> {
+    const [workspace] = await this.drizzle.db.select().from(linearWorkspaces).where(eq(linearWorkspaces.organizationId, organizationId)).limit(1);
+    if (!workspace) throw new BadRequestException('No Linear workspace connected');
+    await this.drizzle.db.update(linearWorkspaces).set({ defaultTeamId: teamId, defaultTeamName: teamName }).where(eq(linearWorkspaces.id, workspace.id));
+    this.logger.log(`Set default Linear team to ${teamName} for org ${organizationId}`);
+  }
+
+  isConfigured(): boolean {
+    return Boolean(this.clientId && this.clientSecret);
+  }
+}
