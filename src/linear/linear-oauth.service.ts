@@ -1,8 +1,8 @@
 import { BadRequestException, Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { eq } from 'drizzle-orm';
+import { eq, and } from 'drizzle-orm';
 import { TokenEncryptionService } from '../common';
-import { DrizzleService, linearIdentities, linearTeams, linearWorkspaces, organizations, taskLinearIssues } from '../database';
+import { DrizzleService, linearIdentities, linearTeams, linearWorkspaces, taskLinearIssues, taskProviderConnections } from '../database';
 import type { LinearGraphQLResponse, LinearOAuthTokenResponse, LinearWorkspaceStatus, ViewerQueryResponse } from './linear.types';
 
 @Injectable()
@@ -79,10 +79,8 @@ export class LinearOAuthService {
     const { viewer } = viewerData.data;
     const linearOrg = viewer.organization;
 
-    const [organization] = await this.drizzle.db.select().from(organizations).where(eq(organizations.id, organizationId)).limit(1);
-    if (!organization) {
-      throw new BadRequestException('Organization not found');
-    }
+    // Note: Organization validation is handled by WorkOS auth flow
+    // The organizationId comes from the authenticated user's session
 
     const [existingWorkspace] = await this.drizzle.db.select().from(linearWorkspaces).where(eq(linearWorkspaces.linearOrganizationId, linearOrg.id)).limit(1);
     if (existingWorkspace && existingWorkspace.organizationId !== organizationId) {
@@ -96,6 +94,39 @@ export class LinearOAuthService {
       await this.drizzle.db.update(linearWorkspaces).set({ linearOrganizationName: linearOrg.name, accessToken: encryptedToken, tokenExpiresAt }).where(eq(linearWorkspaces.linearOrganizationId, linearOrg.id));
     } else {
       await this.drizzle.db.insert(linearWorkspaces).values({ linearOrganizationId: linearOrg.id, linearOrganizationName: linearOrg.name, accessToken: encryptedToken, tokenExpiresAt, organizationId });
+    }
+
+    // Also create/update task_provider_connections for external tasks sync
+    const [existingConnection] = await this.drizzle.db
+      .select()
+      .from(taskProviderConnections)
+      .where(
+        and(
+          eq(taskProviderConnections.organizationId, organizationId),
+          eq(taskProviderConnections.providerType, 'LINEAR'),
+        ),
+      )
+      .limit(1);
+
+    if (existingConnection) {
+      await this.drizzle.db
+        .update(taskProviderConnections)
+        .set({
+          accessToken: encryptedToken,
+          tokenExpiresAt,
+          providerWorkspaceName: linearOrg.name,
+        })
+        .where(eq(taskProviderConnections.id, existingConnection.id));
+    } else {
+      await this.drizzle.db.insert(taskProviderConnections).values({
+        providerType: 'LINEAR',
+        providerWorkspaceId: linearOrg.id,
+        providerWorkspaceName: linearOrg.name,
+        accessToken: encryptedToken,
+        tokenExpiresAt,
+        organizationId,
+        installerUserId: viewer.id,
+      });
     }
 
     this.logger.log(`Linear workspace ${linearOrg.name} connected to org ${organizationId}`);
@@ -112,6 +143,15 @@ export class LinearOAuthService {
       await tx.delete(linearIdentities).where(eq(linearIdentities.workspaceId, workspace.id));
       await tx.delete(linearTeams).where(eq(linearTeams.workspaceId, workspace.id));
       await tx.delete(linearWorkspaces).where(eq(linearWorkspaces.id, workspace.id));
+      // Also delete task_provider_connections
+      await tx
+        .delete(taskProviderConnections)
+        .where(
+          and(
+            eq(taskProviderConnections.organizationId, organizationId),
+            eq(taskProviderConnections.providerType, 'LINEAR'),
+          ),
+        );
     });
 
     this.logger.log(`Linear workspace disconnected from org ${organizationId}`);
@@ -138,6 +178,18 @@ export class LinearOAuthService {
     const [workspace] = await this.drizzle.db.select().from(linearWorkspaces).where(eq(linearWorkspaces.organizationId, organizationId)).limit(1);
     if (!workspace) throw new BadRequestException('No Linear workspace connected');
     await this.drizzle.db.update(linearWorkspaces).set({ defaultTeamId: teamId, defaultTeamName: teamName }).where(eq(linearWorkspaces.id, workspace.id));
+
+    // Also update task_provider_connections defaultProjectId
+    await this.drizzle.db
+      .update(taskProviderConnections)
+      .set({ defaultProjectId: teamId, defaultProjectName: teamName })
+      .where(
+        and(
+          eq(taskProviderConnections.organizationId, organizationId),
+          eq(taskProviderConnections.providerType, 'LINEAR'),
+        ),
+      );
+
     this.logger.log(`Set default Linear team to ${teamName} for org ${organizationId}`);
   }
 

@@ -33,6 +33,7 @@
     "@nestjs/platform-express": "^11.0.0",
     "@nestjs/throttler": "^6.0.0",
     "@paralleldrive/cuid2": "^3.0.0",
+    "ai": "^6.0.39",
     "cookie-parser": "^1.4.7",
     "dotenv": "^17.0.0",
     "drizzle-orm": "^0.45.0",

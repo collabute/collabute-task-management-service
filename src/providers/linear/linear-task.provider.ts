@@ -1,0 +1,493 @@
+import { Injectable, Logger } from '@nestjs/common';
+import { createHmac } from 'crypto';
+import {
+  TaskProvider,
+  TaskProviderType,
+  NormalizedTask,
+  NormalizedTaskStatus,
+  NormalizedTaskPriority,
+  CreateTaskInput,
+  UpdateTaskInput,
+  ListTasksOptions,
+  SearchOptions,
+  PaginatedResult,
+  ProviderUser,
+  ProviderProject,
+  WebhookEvent,
+  WebhookEventType,
+  ProviderConnectionConfig,
+} from '../types';
+import {
+  mapStatusFromLinear,
+  mapStatusToLinear,
+  mapPriorityFromLinear,
+  mapPriorityToLinear,
+} from './linear-status-mapper';
+
+interface LinearIssue {
+  id: string;
+  identifier: string;
+  title: string;
+  description?: string;
+  url: string;
+  priority: number;
+  state: { id: string; name: string };
+  assignee?: { id: string; name: string; email: string };
+  dueDate?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+interface LinearTeam {
+  id: string;
+  name: string;
+  key: string;
+}
+
+interface LinearUser {
+  id: string;
+  name: string;
+  email: string;
+  displayName?: string;
+  avatarUrl?: string;
+  active: boolean;
+}
+
+@Injectable()
+export class LinearTaskProvider implements TaskProvider {
+  private readonly logger = new Logger(LinearTaskProvider.name);
+  private readonly apiUrl = 'https://api.linear.app/graphql';
+
+  readonly providerType: TaskProviderType = 'LINEAR';
+
+  private config: ProviderConnectionConfig | null = null;
+
+  async initialize(config: ProviderConnectionConfig): Promise<void> {
+    this.config = config;
+  }
+
+  private getAccessToken(): string {
+    if (!this.config) {
+      throw new Error('LinearTaskProvider not initialized');
+    }
+    const token = this.config.accessToken;
+    // Log first 10 chars to verify token format (should start with lin_api_ or similar)
+    this.logger.debug(`Using token starting with: ${token.substring(0, 10)}...`);
+    return token;
+  }
+
+  private async executeQuery<T>(
+    query: string,
+    variables?: Record<string, unknown>,
+  ): Promise<T> {
+    const response = await fetch(this.apiUrl, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${this.getAccessToken()}`,
+      },
+      body: JSON.stringify({ query, variables }),
+    });
+
+    if (!response.ok) {
+      const errorBody = await response.text();
+      this.logger.error(`Linear API request failed: ${response.status} - ${errorBody}`);
+      throw new Error(`Linear API request failed: ${response.status} - ${errorBody}`);
+    }
+
+    const result = (await response.json()) as {
+      data?: T;
+      errors?: Array<{ message: string }>;
+    };
+
+    if (result.errors?.length) {
+      throw new Error(
+        `Linear API error: ${result.errors.map((e) => e.message).join(', ')}`,
+      );
+    }
+
+    if (!result.data) {
+      throw new Error('No data returned from Linear API');
+    }
+
+    return result.data;
+  }
+
+  private toNormalizedTask(issue: LinearIssue): NormalizedTask {
+    return {
+      id: '', // Set by caller when caching
+      externalId: issue.id,
+      externalKey: issue.identifier,
+      externalUrl: issue.url,
+      title: issue.title,
+      description: issue.description ?? null,
+      status: mapStatusFromLinear(issue.state.name),
+      priority: mapPriorityFromLinear(issue.priority),
+      assigneeUserId: null, // Mapped by caller
+      assigneeExternalId: issue.assignee?.id ?? null,
+      reporterExternalId: null,
+      dueDate: issue.dueDate ? new Date(issue.dueDate) : null,
+      providerMetadata: {
+        stateId: issue.state.id,
+        stateName: issue.state.name,
+      },
+      externalCreatedAt: new Date(issue.createdAt),
+      externalUpdatedAt: new Date(issue.updatedAt),
+      lastSyncedAt: new Date(),
+      syncDirection: 'inbound',
+    };
+  }
+
+  async createTask(input: CreateTaskInput): Promise<NormalizedTask> {
+    const mutation = `
+      mutation($input: IssueCreateInput!) {
+        issueCreate(input: $input) {
+          success
+          issue {
+            id identifier title description url priority
+            state { id name }
+            assignee { id name email }
+            dueDate createdAt updatedAt
+          }
+        }
+      }
+    `;
+
+    const variables = {
+      input: {
+        teamId: input.projectId,
+        title: input.title,
+        ...(input.description && { description: input.description }),
+        ...(input.assigneeExternalId && {
+          assigneeId: input.assigneeExternalId,
+        }),
+        ...(input.priority && {
+          priority: mapPriorityToLinear(input.priority),
+        }),
+        ...(input.dueDate && { dueDate: input.dueDate.toISOString() }),
+      },
+    };
+
+    const data = await this.executeQuery<{
+      issueCreate: { success: boolean; issue?: LinearIssue };
+    }>(mutation, variables);
+
+    if (!data.issueCreate.success || !data.issueCreate.issue) {
+      throw new Error('Failed to create Linear issue');
+    }
+
+    this.logger.log(
+      `Created Linear issue ${data.issueCreate.issue.identifier}`,
+    );
+    return this.toNormalizedTask(data.issueCreate.issue);
+  }
+
+  async updateTask(
+    externalId: string,
+    updates: UpdateTaskInput,
+  ): Promise<NormalizedTask> {
+    const mutation = `
+      mutation($id: String!, $input: IssueUpdateInput!) {
+        issueUpdate(id: $id, input: $input) {
+          success
+          issue {
+            id identifier title description url priority
+            state { id name }
+            assignee { id name email }
+            dueDate createdAt updatedAt
+          }
+        }
+      }
+    `;
+
+    const input: Record<string, unknown> = {};
+    if (updates.title !== undefined) input.title = updates.title;
+    if (updates.description !== undefined)
+      input.description = updates.description;
+    if (updates.assigneeExternalId !== undefined)
+      input.assigneeId = updates.assigneeExternalId;
+    if (updates.priority !== undefined)
+      input.priority = mapPriorityToLinear(updates.priority);
+    if (updates.dueDate !== undefined)
+      input.dueDate = updates.dueDate?.toISOString() ?? null;
+
+    const data = await this.executeQuery<{
+      issueUpdate: { success: boolean; issue?: LinearIssue };
+    }>(mutation, { id: externalId, input });
+
+    if (!data.issueUpdate.success || !data.issueUpdate.issue) {
+      throw new Error('Failed to update Linear issue');
+    }
+
+    this.logger.log(
+      `Updated Linear issue ${data.issueUpdate.issue.identifier}`,
+    );
+    return this.toNormalizedTask(data.issueUpdate.issue);
+  }
+
+  async deleteTask(externalId: string): Promise<void> {
+    const mutation = `
+      mutation($id: String!) {
+        issueArchive(id: $id) {
+          success
+        }
+      }
+    `;
+
+    const data = await this.executeQuery<{
+      issueArchive: { success: boolean };
+    }>(mutation, { id: externalId });
+
+    if (!data.issueArchive.success) {
+      throw new Error('Failed to archive Linear issue');
+    }
+
+    this.logger.log(`Archived Linear issue ${externalId}`);
+  }
+
+  async getTask(externalId: string): Promise<NormalizedTask | null> {
+    const query = `
+      query($id: String!) {
+        issue(id: $id) {
+          id identifier title description url priority
+          state { id name }
+          assignee { id name email }
+          dueDate createdAt updatedAt
+        }
+      }
+    `;
+
+    try {
+      const data = await this.executeQuery<{ issue: LinearIssue }>(query, {
+        id: externalId,
+      });
+      return this.toNormalizedTask(data.issue);
+    } catch {
+      return null;
+    }
+  }
+
+  async listTasks(
+    options: ListTasksOptions,
+  ): Promise<PaginatedResult<NormalizedTask>> {
+    const query = `
+      query($teamId: ID, $first: Int, $after: String) {
+        issues(
+          filter: { team: { id: { eq: $teamId } } }
+          first: $first
+          after: $after
+          orderBy: updatedAt
+        ) {
+          pageInfo { hasNextPage endCursor }
+          nodes {
+            id identifier title description url priority
+            state { id name }
+            assignee { id name email }
+            dueDate createdAt updatedAt
+          }
+        }
+      }
+    `;
+
+    const data = await this.executeQuery<{
+      issues: {
+        pageInfo: { hasNextPage: boolean; endCursor: string };
+        nodes: LinearIssue[];
+      };
+    }>(query, {
+      teamId: options.projectId,
+      first: options.limit ?? 50,
+      after: options.cursor,
+    });
+
+    const items = data.issues.nodes.map((issue) => this.toNormalizedTask(issue));
+
+    // Filter by status if specified
+    const filtered = options.statuses?.length
+      ? items.filter((t) => options.statuses!.includes(t.status))
+      : items;
+
+    return {
+      items: filtered,
+      hasMore: data.issues.pageInfo.hasNextPage,
+      cursor: data.issues.pageInfo.endCursor,
+    };
+  }
+
+  async searchTasks(
+    searchQuery: string,
+    options?: SearchOptions,
+  ): Promise<NormalizedTask[]> {
+    const query = `
+      query($query: String!, $first: Int) {
+        issueSearch(query: $query, first: $first) {
+          nodes {
+            id identifier title description url priority
+            state { id name }
+            assignee { id name email }
+            dueDate createdAt updatedAt
+          }
+        }
+      }
+    `;
+
+    const data = await this.executeQuery<{
+      issueSearch: { nodes: LinearIssue[] };
+    }>(query, {
+      query: searchQuery,
+      first: options?.limit ?? 20,
+    });
+
+    return data.issueSearch.nodes.map((issue) => this.toNormalizedTask(issue));
+  }
+
+  async getTasksSince(since: Date, projectId?: string): Promise<NormalizedTask[]> {
+    const query = `
+      query($teamId: ID, $since: DateTime!) {
+        issues(
+          filter: {
+            team: { id: { eq: $teamId } }
+            updatedAt: { gte: $since }
+          }
+          first: 100
+          orderBy: updatedAt
+        ) {
+          nodes {
+            id identifier title description url priority
+            state { id name }
+            assignee { id name email }
+            dueDate createdAt updatedAt
+          }
+        }
+      }
+    `;
+
+    const data = await this.executeQuery<{
+      issues: { nodes: LinearIssue[] };
+    }>(query, {
+      teamId: projectId,
+      since: since.toISOString(),
+    });
+
+    return data.issues.nodes.map((issue) => this.toNormalizedTask(issue));
+  }
+
+  async getUsers(projectId?: string): Promise<ProviderUser[]> {
+    const query = projectId
+      ? `
+        query($teamId: ID!) {
+          team(id: $teamId) {
+            members { nodes { id name email displayName avatarUrl active } }
+          }
+        }
+      `
+      : `
+        query {
+          users { nodes { id name email displayName avatarUrl active } }
+        }
+      `;
+
+    const data = await this.executeQuery<{
+      team?: { members: { nodes: LinearUser[] } };
+      users?: { nodes: LinearUser[] };
+    }>(query, projectId ? { teamId: projectId } : undefined);
+
+    const users = data.team?.members.nodes ?? data.users?.nodes ?? [];
+
+    return users.map((user) => ({
+      externalId: user.id,
+      email: user.email,
+      displayName: user.displayName ?? user.name,
+      avatarUrl: user.avatarUrl,
+      active: user.active,
+    }));
+  }
+
+  async getProjects(): Promise<ProviderProject[]> {
+    const query = `
+      query {
+        teams { nodes { id name key } }
+      }
+    `;
+
+    const data = await this.executeQuery<{
+      teams: { nodes: LinearTeam[] };
+    }>(query);
+
+    return data.teams.nodes.map((team) => ({
+      externalId: team.id,
+      name: team.name,
+      key: team.key,
+    }));
+  }
+
+  verifyWebhookSignature(payload: string, signature: string): boolean {
+    if (!this.config?.webhookSecret) {
+      this.logger.warn('No webhook secret configured');
+      return false;
+    }
+
+    const hmac = createHmac('sha256', this.config.webhookSecret);
+    hmac.update(payload);
+    const expectedSignature = hmac.digest('hex');
+
+    return signature === expectedSignature;
+  }
+
+  parseWebhookPayload(payload: unknown): WebhookEvent {
+    const data = payload as Record<string, unknown>;
+    const action = data.action as string;
+    const type = data.type as string;
+
+    let eventType: WebhookEventType;
+    if (type === 'Issue') {
+      switch (action) {
+        case 'create':
+          eventType = 'issue.created';
+          break;
+        case 'update':
+          eventType = 'issue.updated';
+          break;
+        case 'remove':
+          eventType = 'issue.deleted';
+          break;
+        default:
+          eventType = 'issue.updated';
+      }
+    } else if (type === 'Comment') {
+      eventType = action === 'create' ? 'comment.created' : 'comment.updated';
+    } else {
+      eventType = 'issue.updated';
+    }
+
+    const issueData = data.data as Record<string, unknown>;
+
+    return {
+      type: eventType,
+      externalId: issueData.id as string,
+      externalKey: issueData.identifier as string | undefined,
+      data: issueData,
+      timestamp: new Date(data.createdAt as string),
+    };
+  }
+
+  mapStatusToProvider(status: NormalizedTaskStatus): string {
+    return mapStatusToLinear(status);
+  }
+
+  mapStatusFromProvider(providerStatus: string): NormalizedTaskStatus {
+    return mapStatusFromLinear(providerStatus);
+  }
+
+  mapPriorityToProvider(priority: NormalizedTaskPriority): number {
+    return mapPriorityToLinear(priority);
+  }
+
+  mapPriorityFromProvider(providerPriority: number | string): NormalizedTaskPriority {
+    const numPriority =
+      typeof providerPriority === 'string'
+        ? parseInt(providerPriority, 10)
+        : providerPriority;
+    return mapPriorityFromLinear(numPriority);
+  }
+}

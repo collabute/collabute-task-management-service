@@ -1,0 +1,359 @@
+import { Injectable, Logger, NotFoundException } from '@nestjs/common';
+import { eq } from 'drizzle-orm';
+import { DrizzleService } from '../database/drizzle.service';
+import {
+  taskSuggestions,
+  suggestionAuditLog,
+  suggestionFeedback,
+  type SuggestionStatus,
+} from '../database/schema';
+import { TaskProviderFactoryService } from '../providers';
+import type {
+  ApproveSuggestionInput,
+  RejectSuggestionInput,
+  SuggestionExecutionResult,
+} from './suggestion.types';
+
+@Injectable()
+export class SuggestionExecutorService {
+  private readonly logger = new Logger(SuggestionExecutorService.name);
+
+  constructor(
+    private readonly drizzle: DrizzleService,
+    private readonly providerFactory: TaskProviderFactoryService,
+  ) {}
+
+  async approve(input: ApproveSuggestionInput): Promise<SuggestionExecutionResult> {
+    const suggestion = await this.getSuggestion(input.suggestionId);
+
+    if (!suggestion) {
+      throw new NotFoundException(`Suggestion ${input.suggestionId} not found`);
+    }
+
+    if (suggestion.status !== 'PENDING') {
+      throw new Error(`Suggestion is not pending (status: ${suggestion.status})`);
+    }
+
+    // Record feedback for preference learning (before execution)
+    await this.recordFeedback(suggestion, input, 'approved');
+
+    // Update status to APPROVED
+    await this.updateStatus(
+      input.suggestionId,
+      'PENDING',
+      'APPROVED',
+      input.userId,
+      'approved',
+      { modifications: input.modifications },
+    );
+
+    // Execute the suggestion
+    const result = await this.execute(suggestion, input);
+
+    // Update final status
+    const finalStatus: SuggestionStatus = result.success ? 'EXECUTED' : 'FAILED';
+    await this.updateStatus(
+      input.suggestionId,
+      'APPROVED',
+      finalStatus,
+      input.userId,
+      'executed',
+      { result },
+    );
+
+    return result;
+  }
+
+  async reject(input: RejectSuggestionInput): Promise<void> {
+    const suggestion = await this.getSuggestion(input.suggestionId);
+
+    if (!suggestion) {
+      throw new NotFoundException(`Suggestion ${input.suggestionId} not found`);
+    }
+
+    if (suggestion.status !== 'PENDING') {
+      throw new Error(`Suggestion is not pending (status: ${suggestion.status})`);
+    }
+
+    // Record rejection feedback for preference learning
+    await this.recordFeedback(suggestion, { suggestionId: input.suggestionId, userId: input.userId }, 'rejected');
+
+    await this.drizzle.db
+      .update(taskSuggestions)
+      .set({
+        status: 'REJECTED',
+        reviewedAt: new Date(),
+        reviewedByUserId: input.userId,
+        rejectionReason: input.reason,
+      })
+      .where(eq(taskSuggestions.id, input.suggestionId));
+
+    await this.logAction(
+      input.suggestionId,
+      'rejected',
+      input.userId,
+      'user',
+      'PENDING',
+      'REJECTED',
+      { reason: input.reason },
+    );
+
+    this.logger.log(`Suggestion ${input.suggestionId} rejected by ${input.userId}`);
+  }
+
+  private async execute(
+    suggestion: typeof taskSuggestions.$inferSelect,
+    input: ApproveSuggestionInput,
+  ): Promise<SuggestionExecutionResult> {
+    if (!suggestion.providerType || !suggestion.connectionId) {
+      return {
+        success: false,
+        error: 'No provider configured for this suggestion',
+      };
+    }
+
+    try {
+      const provider = await this.providerFactory.getProvider(
+        suggestion.providerType,
+        {
+          organizationId: suggestion.organizationId,
+          connectionId: suggestion.connectionId,
+          accessToken: '', // Will be fetched from DB by provider
+        },
+      );
+
+      switch (suggestion.type) {
+        case 'CREATE_TASK': {
+          const title =
+            input.modifications?.title ||
+            suggestion.suggestedTitle ||
+            suggestion.title;
+          const description =
+            input.modifications?.description ||
+            suggestion.suggestedDescription ||
+            '';
+
+          const created = await provider.createTask({
+            title,
+            description,
+            priority: input.modifications?.priority ?? suggestion.suggestedPriority ?? undefined,
+            dueDate: input.modifications?.dueDate ?? suggestion.suggestedDueDate ?? undefined,
+            projectId: suggestion.targetProjectId ?? undefined,
+          });
+
+          this.logger.log(
+            `Created task ${created.externalKey} from suggestion ${suggestion.id}`,
+          );
+
+          return {
+            success: true,
+            externalTaskId: created.externalId,
+            externalTaskKey: created.externalKey,
+          };
+        }
+
+        case 'UPDATE_TASK':
+        case 'CHANGE_STATUS':
+        case 'CHANGE_PRIORITY':
+        case 'UPDATE_DUE_DATE': {
+          if (!suggestion.targetExternalTaskId) {
+            return {
+              success: false,
+              error: 'No target task specified for update',
+            };
+          }
+
+          const updates: Record<string, unknown> = {};
+          if (suggestion.proposedChanges) {
+            for (const change of suggestion.proposedChanges) {
+              updates[change.field] = change.newValue;
+            }
+          }
+
+          // Apply user modifications
+          if (input.modifications) {
+            if (input.modifications.title) updates.title = input.modifications.title;
+            if (input.modifications.description)
+              updates.description = input.modifications.description;
+            if (input.modifications.priority)
+              updates.priority = input.modifications.priority;
+            if (input.modifications.dueDate)
+              updates.dueDate = input.modifications.dueDate;
+          }
+
+          const updated = await provider.updateTask(
+            suggestion.targetExternalTaskId,
+            updates,
+          );
+
+          this.logger.log(
+            `Updated task ${updated.externalKey} from suggestion ${suggestion.id}`,
+          );
+
+          return {
+            success: true,
+            externalTaskId: updated.externalId,
+            externalTaskKey: updated.externalKey,
+          };
+        }
+
+        default:
+          return {
+            success: false,
+            error: `Unsupported suggestion type: ${suggestion.type}`,
+          };
+      }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Unknown error';
+      this.logger.error(
+        `Failed to execute suggestion ${suggestion.id}: ${message}`,
+      );
+      return {
+        success: false,
+        error: message,
+      };
+    }
+  }
+
+  private async getSuggestion(id: string) {
+    const [suggestion] = await this.drizzle.db
+      .select()
+      .from(taskSuggestions)
+      .where(eq(taskSuggestions.id, id))
+      .limit(1);
+    return suggestion;
+  }
+
+  private async updateStatus(
+    suggestionId: string,
+    previousStatus: SuggestionStatus,
+    newStatus: SuggestionStatus,
+    userId: string,
+    action: string,
+    metadata?: Record<string, unknown>,
+  ) {
+    await this.drizzle.db
+      .update(taskSuggestions)
+      .set({
+        status: newStatus,
+        reviewedAt: new Date(),
+        reviewedByUserId: userId,
+      })
+      .where(eq(taskSuggestions.id, suggestionId));
+
+    await this.logAction(
+      suggestionId,
+      action,
+      userId,
+      'user',
+      previousStatus,
+      newStatus,
+      metadata,
+    );
+  }
+
+  private async logAction(
+    suggestionId: string,
+    action: string,
+    actorUserId: string | null,
+    actorType: string,
+    previousStatus: SuggestionStatus,
+    newStatus: SuggestionStatus,
+    metadata?: Record<string, unknown>,
+  ) {
+    await this.drizzle.db.insert(suggestionAuditLog).values({
+      suggestionId,
+      action,
+      actorUserId,
+      actorType,
+      previousStatus,
+      newStatus,
+      metadata,
+    });
+  }
+
+  /**
+   * Record feedback for preference learning
+   * Tracks what the AI suggested vs what the user actually approved
+   */
+  private async recordFeedback(
+    suggestion: typeof taskSuggestions.$inferSelect,
+    input: { suggestionId: string; userId: string; modifications?: ApproveSuggestionInput['modifications'] },
+    action: 'approved' | 'rejected',
+  ): Promise<void> {
+    try {
+      const modifications = input.modifications;
+
+      // Determine final values (either modified or original)
+      const finalTitle = modifications?.title ?? suggestion.suggestedTitle;
+      const finalDescription = modifications?.description ?? suggestion.suggestedDescription;
+      const finalPriority = modifications?.priority ?? suggestion.suggestedPriority;
+      const finalDueDate = modifications?.dueDate ?? suggestion.suggestedDueDate;
+      const finalAssigneeId = modifications?.assigneeId ?? suggestion.suggestedAssigneeId;
+
+      // Calculate diff flags
+      const titleModified = !!modifications?.title && modifications.title !== suggestion.suggestedTitle;
+      const descriptionModified =
+        !!modifications?.description && modifications.description !== suggestion.suggestedDescription;
+      const priorityModified =
+        !!modifications?.priority && modifications.priority !== suggestion.suggestedPriority;
+      const dueDateModified =
+        !!modifications?.dueDate &&
+        modifications.dueDate?.getTime() !== suggestion.suggestedDueDate?.getTime();
+      const assigneeModified =
+        !!modifications?.assigneeId && modifications.assigneeId !== suggestion.suggestedAssigneeId;
+
+      await this.drizzle.db.insert(suggestionFeedback).values({
+        suggestionId: input.suggestionId,
+
+        // Original AI values
+        originalTitle: suggestion.suggestedTitle,
+        originalDescription: suggestion.suggestedDescription,
+        originalPriority: suggestion.suggestedPriority,
+        originalDueDate: suggestion.suggestedDueDate,
+        originalConfidence: suggestion.confidence,
+        originalAssigneeId: suggestion.suggestedAssigneeId,
+        originalAssigneeName: suggestion.suggestedAssigneeName,
+
+        // Final user-modified values
+        finalTitle,
+        finalDescription,
+        finalPriority,
+        finalDueDate,
+        finalAssigneeId,
+
+        // Diff flags
+        titleModified,
+        descriptionModified,
+        priorityModified,
+        dueDateModified,
+        assigneeModified,
+
+        action,
+        userId: input.userId,
+        organizationId: suggestion.organizationId,
+      });
+
+      this.logger.debug(
+        `Recorded feedback for suggestion ${input.suggestionId}: ${action}` +
+          (titleModified || priorityModified || dueDateModified || assigneeModified
+            ? ` (modified: ${[
+                titleModified && 'title',
+                priorityModified && 'priority',
+                dueDateModified && 'dueDate',
+                assigneeModified && 'assignee',
+              ]
+                .filter(Boolean)
+                .join(', ')})`
+            : ''),
+      );
+    } catch (error) {
+      // Don't fail the main operation if feedback recording fails
+      this.logger.error(
+        `Failed to record feedback for suggestion ${input.suggestionId}: ${
+          error instanceof Error ? error.message : 'Unknown error'
+        }`,
+      );
+    }
+  }
+}

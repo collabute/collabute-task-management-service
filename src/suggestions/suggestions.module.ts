@@ -1,0 +1,34 @@
+import { Module } from '@nestjs/common';
+import { SuggestionsController } from './suggestions.controller';
+import { SuggestionsService } from './suggestions.service';
+import { SuggestionGeneratorService } from './suggestion-generator.service';
+import { SuggestionExecutorService } from './suggestion-executor.service';
+import { NotificationGeneratorService } from './notification-generator.service';
+import { AssigneeResolverService } from './assignee-resolver.service';
+import { PreferenceLearnerService } from './preference-learner.service';
+import { AiModule } from '../ai';
+import { ProvidersModule } from '../providers';
+import { LinearModule } from '../linear/linear.module';
+import { ExternalTasksModule } from '../external-tasks/external-tasks.module';
+
+@Module({
+  imports: [AiModule, ProvidersModule, LinearModule, ExternalTasksModule],
+  controllers: [SuggestionsController],
+  providers: [
+    SuggestionsService,
+    SuggestionGeneratorService,
+    SuggestionExecutorService,
+    NotificationGeneratorService,
+    AssigneeResolverService,
+    PreferenceLearnerService,
+  ],
+  exports: [
+    SuggestionsService,
+    SuggestionGeneratorService,
+    SuggestionExecutorService,
+    NotificationGeneratorService,
+    AssigneeResolverService,
+    PreferenceLearnerService,
+  ],
+})
+export class SuggestionsModule {}

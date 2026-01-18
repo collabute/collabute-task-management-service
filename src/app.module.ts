@@ -5,10 +5,27 @@ import { CommonModule } from './common';
 import { RedisModule } from './redis';
 import { InngestModule } from './inngest';
 import { LinearModule } from './linear';
+import { ProvidersModule } from './providers';
+import { ExternalTasksModule } from './external-tasks';
+import { WebhooksModule } from './webhooks';
+import { AiModule } from './ai';
+import { SuggestionsModule } from './suggestions';
 import { AppController } from './app.controller';
 
 @Module({
-  imports: [ConfigModule, DatabaseModule, CommonModule, RedisModule, InngestModule, LinearModule],
+  imports: [
+    ConfigModule,
+    DatabaseModule,
+    CommonModule,
+    RedisModule,
+    InngestModule,
+    LinearModule,
+    ProvidersModule,
+    ExternalTasksModule,
+    WebhooksModule,
+    AiModule,
+    SuggestionsModule,
+  ],
   controllers: [AppController],
 })
 export class AppModule {}

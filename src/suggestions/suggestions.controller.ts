@@ -1,0 +1,219 @@
+import {
+  Controller,
+  Get,
+  Post,
+  Patch,
+  Param,
+  Body,
+  Query,
+  HttpCode,
+  HttpStatus,
+  UseGuards,
+} from '@nestjs/common';
+import { InternalAuthGuard } from '../common/guards';
+import { SuggestionsService } from './suggestions.service';
+import { SuggestionGeneratorService } from './suggestion-generator.service';
+import { SuggestionExecutorService } from './suggestion-executor.service';
+import type { SuggestionStatus, TaskProviderType, NormalizedTaskPriority } from '../database/schema';
+
+interface ListSuggestionsQuery {
+  userId?: string;
+  status?: SuggestionStatus;
+  meetingId?: string;
+  limit?: string;
+  offset?: string;
+}
+
+interface ParticipantInput {
+  displayName: string;
+  email?: string;
+  platformUserId?: string;
+}
+
+interface LinearTeamMemberInput {
+  linearUserId: string;
+  displayName: string;
+  email?: string;
+  platformUserId?: string;
+}
+
+interface TranscriptSegmentInput {
+  text: string;
+  startTime: number;
+  endTime?: number;
+  speakerLabel?: string;
+  speakerName?: string;
+}
+
+interface ExistingTaskInput {
+  id: string;
+  externalId: string;
+  externalKey: string;
+  title: string;
+  description?: string;
+  status: string;
+  priority: string;
+}
+
+interface GenerateSuggestionsBody {
+  meetingId: string;
+  organizationId: string;
+  userId: string;
+  transcriptSummary: string;
+  actionItems?: string[];
+  connectionId?: string;
+  providerType?: TaskProviderType;
+  targetProjectId?: string;
+  // Enhanced context for intelligent suggestions
+  participants?: ParticipantInput[];
+  linearTeamMembers?: LinearTeamMemberInput[];
+  transcriptSegments?: TranscriptSegmentInput[];
+  existingTasks?: ExistingTaskInput[];
+  meetingStartTime?: string; // ISO string
+  sprintEndDate?: string; // ISO string
+}
+
+interface ApproveSuggestionBody {
+  userId: string;
+  modifications?: {
+    title?: string;
+    description?: string;
+    priority?: NormalizedTaskPriority;
+    dueDate?: string;
+    assigneeId?: string;
+  };
+}
+
+interface RejectSuggestionBody {
+  userId: string;
+  reason?: string;
+}
+
+@Controller('suggestions')
+@UseGuards(InternalAuthGuard)
+export class SuggestionsController {
+  constructor(
+    private readonly suggestionsService: SuggestionsService,
+    private readonly generatorService: SuggestionGeneratorService,
+    private readonly executorService: SuggestionExecutorService,
+  ) {}
+
+  @Get()
+  async list(
+    @Query('organizationId') organizationId: string,
+    @Query() query: ListSuggestionsQuery,
+  ) {
+    const suggestions = await this.suggestionsService.list({
+      organizationId,
+      userId: query.userId,
+      status: query.status,
+      meetingId: query.meetingId,
+      limit: query.limit ? parseInt(query.limit, 10) : undefined,
+      offset: query.offset ? parseInt(query.offset, 10) : undefined,
+    });
+
+    return { suggestions };
+  }
+
+  @Get('pending-count')
+  async getPendingCount(
+    @Query('organizationId') organizationId: string,
+    @Query('userId') userId?: string,
+  ) {
+    const count = await this.suggestionsService.getPendingCount(
+      organizationId,
+      userId,
+    );
+    return { count };
+  }
+
+  @Get(':id')
+  async getById(@Param('id') id: string) {
+    const suggestion = await this.suggestionsService.getById(id);
+
+    if (!suggestion) {
+      return { suggestion: null };
+    }
+
+    return { suggestion };
+  }
+
+  @Post('generate')
+  @HttpCode(HttpStatus.OK)
+  async generate(@Body() body: GenerateSuggestionsBody) {
+    const suggestionIds = await this.generatorService.generateFromMeeting({
+      meetingId: body.meetingId,
+      organizationId: body.organizationId,
+      userId: body.userId,
+      transcriptSummary: body.transcriptSummary,
+      actionItems: body.actionItems,
+      connectionId: body.connectionId,
+      providerType: body.providerType,
+      targetProjectId: body.targetProjectId,
+      // Enhanced context for intelligent suggestions
+      participants: body.participants,
+      linearTeamMembers: body.linearTeamMembers,
+      transcriptSegments: body.transcriptSegments,
+      existingTasks: body.existingTasks,
+      meetingStartTime: body.meetingStartTime ? new Date(body.meetingStartTime) : undefined,
+      sprintEndDate: body.sprintEndDate ? new Date(body.sprintEndDate) : undefined,
+    });
+
+    return {
+      success: true,
+      generatedCount: suggestionIds.length,
+      suggestionIds,
+    };
+  }
+
+  @Post(':id/approve')
+  @HttpCode(HttpStatus.OK)
+  async approve(
+    @Param('id') id: string,
+    @Body() body: ApproveSuggestionBody,
+  ) {
+    const result = await this.executorService.approve({
+      suggestionId: id,
+      userId: body.userId,
+      modifications: body.modifications
+        ? {
+            ...body.modifications,
+            dueDate: body.modifications.dueDate
+              ? new Date(body.modifications.dueDate)
+              : undefined,
+          }
+        : undefined,
+    });
+
+    return { result };
+  }
+
+  @Post(':id/reject')
+  @HttpCode(HttpStatus.OK)
+  async reject(
+    @Param('id') id: string,
+    @Body() body: RejectSuggestionBody,
+  ) {
+    await this.executorService.reject({
+      suggestionId: id,
+      userId: body.userId,
+      reason: body.reason,
+    });
+
+    return { success: true };
+  }
+
+  @Patch(':id/transform')
+  @HttpCode(HttpStatus.OK)
+  async transformToUpdate(
+    @Param('id') id: string,
+    @Body() body: { targetExternalTaskKey: string },
+  ) {
+    const suggestion = await this.suggestionsService.transformToUpdate(
+      id,
+      body.targetExternalTaskKey,
+    );
+
+    return { suggestion };
+  }
+}
