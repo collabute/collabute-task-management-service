@@ -1,6 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { eq } from 'drizzle-orm';
-import { VercelAiService } from '../ai';
+import { VercelAiService, LangfuseService } from '../ai';
 import { DrizzleService } from '../database/drizzle.service';
 import {
   taskSuggestions,
@@ -20,9 +20,31 @@ import { AssigneeResolverService } from './assignee-resolver.service';
 import { resolveDate } from './date-resolver';
 import { LinearApiService } from '../linear/linear-api.service';
 import { ExternalTasksService } from '../external-tasks/external-tasks.service';
+import { ContextPublisherService } from '../context-graph/context-publisher.service';
 
-const DEFAULT_MODEL = 'anthropic/claude-3-5-sonnet-20241022';
+const DEFAULT_MODEL = 'fireworks/kimi-k2.5';
 const SUGGESTION_EXPIRY_HOURS = 72;
+
+interface SuggestionGraphContext {
+  recentDecisions: Array<{
+    id: string;
+    title: string;
+    description: string;
+    decisionType: string;
+    madeAt: string;
+  }>;
+  pastSuggestionOutcomes: Array<{
+    type: string;
+    title: string;
+    outcome: 'approved' | 'rejected' | 'modified';
+    modifications?: string[];
+  }>;
+  userPreferences: {
+    priorityBias?: 'increase' | 'decrease';
+    prefersVerbStartTitles?: boolean;
+    averageModificationRate?: number;
+  };
+}
 
 interface EnhancedAISuggestion extends AISuggestion {
   confidenceFactors?: ConfidenceFactors;
@@ -46,10 +68,12 @@ export class SuggestionGeneratorService {
 
   constructor(
     private readonly aiService: VercelAiService,
+    private readonly langfuse: LangfuseService,
     private readonly drizzle: DrizzleService,
     private readonly assigneeResolver: AssigneeResolverService,
     private readonly linearApi: LinearApiService,
     private readonly externalTasks: ExternalTasksService,
+    private readonly contextPublisher: ContextPublisherService,
   ) {}
 
   async generateFromMeeting(input: GenerateSuggestionsInput): Promise<string[]> {
@@ -58,20 +82,61 @@ export class SuggestionGeneratorService {
       return [];
     }
 
+    const startTime = Date.now();
     this.logger.log(`Generating suggestions for meeting ${input.meetingId}`);
 
-    // Auto-fetch Linear context if not provided
-    const enrichedInput = await this.enrichInputWithLinearContext(input);
+    // Create Langfuse trace
+    const trace = this.langfuse.createTrace({
+      name: 'suggestion-generation',
+      userId: input.userId,
+      input: {
+        meetingId: input.meetingId,
+        transcriptLength: input.transcriptSummary?.length,
+        existingTasksCount: input.existingTasks?.length,
+      },
+      metadata: {
+        organizationId: input.organizationId,
+        providerType: input.providerType,
+      },
+    });
 
-    const rawSuggestions = await this.callAI(enrichedInput);
+    try {
+      // Auto-fetch Linear context if not provided
+      const enrichSpan = trace?.span({ name: 'enrich-context' });
+      const enrichedInput = await this.enrichInputWithLinearContext(input);
+      enrichSpan?.end({
+        output: {
+          teamMembersCount: enrichedInput.linearTeamMembers?.length,
+          existingTasksCount: enrichedInput.existingTasks?.length,
+        },
+      });
 
-    if (rawSuggestions.length === 0) {
-      this.logger.log('No suggestions generated from meeting');
-      return [];
-    }
+      // Fetch organizational context from Neo4j graph
+      const graphSpan = trace?.span({ name: 'fetch-graph-context' });
+      const graphContext = await this.fetchSuggestionContext(enrichedInput);
+      graphSpan?.end({
+        output: {
+          decisionsCount: graphContext?.recentDecisions.length ?? 0,
+          outcomesCount: graphContext?.pastSuggestionOutcomes.length ?? 0,
+        },
+      });
 
-    // Post-process suggestions with date and assignee resolution
-    const suggestions = this.postProcessSuggestions(rawSuggestions, enrichedInput);
+      // Call AI
+      const aiSpan = trace?.span({ name: 'ai-generation', input: { model: DEFAULT_MODEL } });
+      const rawSuggestions = await this.callAI(enrichedInput, graphContext);
+      aiSpan?.end({ output: { suggestionCount: rawSuggestions.length } });
+
+      if (rawSuggestions.length === 0) {
+        this.logger.log('No suggestions generated from meeting');
+        trace?.update({ output: { suggestionsGenerated: 0 } });
+        this.langfuse.flush().catch(() => {});
+        return [];
+      }
+
+      // Post-process suggestions with date and assignee resolution
+      const processSpan = trace?.span({ name: 'post-process' });
+      const suggestions = this.postProcessSuggestions(rawSuggestions, enrichedInput);
+      processSpan?.end({ output: { processed: suggestions.length } });
 
     const expiresAt = new Date();
     expiresAt.setHours(expiresAt.getHours() + SUGGESTION_EXPIRY_HOURS);
@@ -138,11 +203,36 @@ export class SuggestionGeneratorService {
       });
     }
 
-    this.logger.log(
-      `Generated ${createdIds.length} suggestions for meeting ${input.meetingId}`,
-    );
+      this.logger.log(
+        `Generated ${createdIds.length} suggestions for meeting ${input.meetingId}`,
+      );
 
-    return createdIds;
+      // Publish trace to Neo4j graph
+      void this.contextPublisher.publishSuggestionGenerated({
+        traceId: trace?.id ?? `suggestion_${input.meetingId}_${Date.now()}`,
+        organizationId: input.organizationId,
+        userId: input.userId,
+        meetingId: input.meetingId,
+        model: DEFAULT_MODEL,
+        suggestionsCount: createdIds.length,
+        duration: Date.now() - startTime,
+        contextUsed: {
+          decisionsCount: graphContext?.recentDecisions.length ?? 0,
+          pastOutcomesCount: graphContext?.pastSuggestionOutcomes.length ?? 0,
+          existingTasksCount: enrichedInput.existingTasks?.length ?? 0,
+        },
+      });
+
+      trace?.update({ output: { suggestionsGenerated: createdIds.length } });
+      this.langfuse.flush().catch(() => {});
+
+      return createdIds;
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Unknown error';
+      trace?.update({ output: { error: message } });
+      this.langfuse.flush().catch(() => {});
+      throw error;
+    }
   }
 
   /**
@@ -301,9 +391,10 @@ export class SuggestionGeneratorService {
 
   private async callAI(
     input: GenerateSuggestionsInput,
+    graphContext: SuggestionGraphContext | null,
   ): Promise<EnhancedAISuggestion[]> {
     const systemPrompt = this.buildSystemPrompt();
-    const userPrompt = this.buildUserPrompt(input);
+    const userPrompt = this.buildUserPrompt(input, graphContext);
 
     const response = await this.aiService.generateJson<EnhancedAISuggestion[]>(
       {
@@ -428,7 +519,10 @@ If a suggestion might duplicate an existing task:
 Return an empty array [] if no actionable items found.`;
   }
 
-  private buildUserPrompt(input: GenerateSuggestionsInput): string {
+  private buildUserPrompt(
+    input: GenerateSuggestionsInput,
+    graphContext: SuggestionGraphContext | null,
+  ): string {
     let prompt = `## Meeting Transcript Summary\n${input.transcriptSummary}\n\n`;
 
     // Add transcript segments if available (for speaker attribution)
@@ -492,6 +586,46 @@ Return an empty array [] if no actionable items found.`;
       prompt += '\n';
     }
 
+    // Add organizational context from Neo4j graph
+    if (graphContext) {
+      // Recent team decisions for context and alignment
+      if (graphContext.recentDecisions.length > 0) {
+        prompt += `## Recent Team Decisions\n`;
+        prompt += `These are recent decisions made by the team. Align task suggestions with these when relevant:\n`;
+        graphContext.recentDecisions.forEach((d) => {
+          prompt += `- [${d.decisionType}] ${d.title}: ${d.description}\n`;
+        });
+        prompt += '\n';
+      }
+
+      // User preferences from past suggestion outcomes
+      if (graphContext.userPreferences.averageModificationRate !== undefined) {
+        prompt += `## User Preference Patterns\n`;
+        if (graphContext.userPreferences.priorityBias) {
+          prompt += `- User tends to ${graphContext.userPreferences.priorityBias} suggested priority levels\n`;
+        }
+        if (graphContext.userPreferences.prefersVerbStartTitles) {
+          prompt += `- User prefers task titles that start with action verbs\n`;
+        }
+        if (graphContext.userPreferences.averageModificationRate > 0.3) {
+          prompt += `- User frequently modifies suggestions (${Math.round(graphContext.userPreferences.averageModificationRate * 100)}% rate) - be more conservative\n`;
+        }
+        prompt += '\n';
+      }
+
+      // Past outcomes to avoid repeated mistakes
+      const rejectedOutcomes = graphContext.pastSuggestionOutcomes.filter(
+        (o) => o.outcome === 'rejected',
+      );
+      if (rejectedOutcomes.length > 0) {
+        prompt += `## Previously Rejected Suggestions (avoid similar patterns)\n`;
+        rejectedOutcomes.slice(0, 5).forEach((o) => {
+          prompt += `- ${o.type}: "${o.title}"\n`;
+        });
+        prompt += '\n';
+      }
+    }
+
     prompt += `Please analyze and return task suggestions as JSON.`;
 
     return prompt;
@@ -501,5 +635,54 @@ Return an empty array [] if no actionable items found.`;
     const mins = Math.floor(seconds / 60);
     const secs = Math.floor(seconds % 60);
     return `${mins}:${secs.toString().padStart(2, '0')}`;
+  }
+
+  /**
+   * Fetch organizational context from Gateway's Neo4j graph
+   * Returns recent decisions and past suggestion outcomes for smarter suggestions
+   */
+  private async fetchSuggestionContext(
+    input: GenerateSuggestionsInput,
+  ): Promise<SuggestionGraphContext | null> {
+    const gatewayUrl = process.env.API_GATEWAY_URL;
+    const serviceKey = process.env.INTERNAL_SERVICE_KEY;
+
+    if (!gatewayUrl || !serviceKey) {
+      this.logger.debug('Gateway URL or service key not configured, skipping context fetch');
+      return null;
+    }
+
+    try {
+      const response = await fetch(`${gatewayUrl}/internal/context/suggestions`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-internal-key': serviceKey,
+        },
+        body: JSON.stringify({
+          userId: input.userId,
+          organizationId: input.organizationId,
+          meetingId: input.meetingId,
+        }),
+      });
+
+      if (!response.ok) {
+        this.logger.warn(`Failed to fetch suggestion context: ${response.status}`);
+        return null;
+      }
+
+      const context = (await response.json()) as SuggestionGraphContext;
+      this.logger.debug(
+        `Fetched graph context: ${context.recentDecisions.length} decisions, ` +
+        `${context.pastSuggestionOutcomes.length} past outcomes`,
+      );
+
+      return context;
+    } catch (error) {
+      this.logger.warn(
+        `Failed to fetch suggestion context: ${error instanceof Error ? error.message : 'Unknown'}`,
+      );
+      return null;
+    }
   }
 }

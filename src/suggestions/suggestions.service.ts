@@ -65,6 +65,11 @@ export class SuggestionsService {
       relatedExternalTaskIds: r.relatedExternalTaskIds,
       relatedExternalTaskKeys: r.relatedExternalTaskKeys,
       inferredLabels: r.inferredLabels,
+      // Phase 2: Triage metadata
+      triageTier: r.triageTier as SuggestionWithDetails['triageTier'],
+      triageReason: r.triageReason,
+      triageScore: r.triageScore,
+      triagedAt: r.triagedAt,
     }));
   }
 
@@ -109,6 +114,11 @@ export class SuggestionsService {
       relatedExternalTaskIds: suggestion.relatedExternalTaskIds,
       relatedExternalTaskKeys: suggestion.relatedExternalTaskKeys,
       inferredLabels: suggestion.inferredLabels,
+      // Phase 2: Triage metadata
+      triageTier: suggestion.triageTier as SuggestionWithDetails['triageTier'],
+      triageReason: suggestion.triageReason,
+      triageScore: suggestion.triageScore,
+      triagedAt: suggestion.triagedAt,
     };
   }
 

@@ -126,6 +126,73 @@ export class LinearApiService {
     return data.issueUpdate.issue;
   }
 
+  async getActiveSprint(organizationId: string): Promise<{
+    id: string;
+    name: string;
+    startsAt: string;
+    endsAt: string;
+    openIssueCount?: number;
+    inProgressCount?: number;
+  } | null> {
+    try {
+      // Get default team's active cycle
+      const [workspace] = await this.drizzle.db
+        .select({ defaultTeamId: linearWorkspaces.defaultTeamId })
+        .from(linearWorkspaces)
+        .where(eq(linearWorkspaces.organizationId, organizationId))
+        .limit(1);
+
+      if (!workspace?.defaultTeamId) return null;
+
+      const data = await this.executeQuery<{
+        team: {
+          activeCycle: {
+            id: string;
+            name: string;
+            startsAt: string;
+            endsAt: string;
+            issueCountHistory: number[];
+            completedIssueCountHistory: number[];
+            progress: number;
+          } | null;
+        };
+      }>(
+        organizationId,
+        `query($teamId: String!) {
+          team(id: $teamId) {
+            activeCycle {
+              id name startsAt endsAt
+              issueCountHistory completedIssueCountHistory progress
+            }
+          }
+        }`,
+        { teamId: workspace.defaultTeamId },
+      );
+
+      const cycle = data.team.activeCycle;
+      if (!cycle) return null;
+
+      const totalIssues = cycle.issueCountHistory.at(-1) ?? 0;
+      const completedIssues = cycle.completedIssueCountHistory.at(-1) ?? 0;
+      const openIssues = totalIssues - completedIssues;
+      const inProgress = Math.round(openIssues * cycle.progress);
+
+      return {
+        id: cycle.id,
+        name: cycle.name,
+        startsAt: cycle.startsAt,
+        endsAt: cycle.endsAt,
+        openIssueCount: openIssues,
+        inProgressCount: inProgress,
+      };
+    } catch (error) {
+      this.logger.debug(
+        `Could not fetch active sprint: ${error instanceof Error ? error.message : 'Unknown'}`,
+      );
+      return null;
+    }
+  }
+
   async getIssue(organizationId: string, issueId: string): Promise<LinearIssue | null> {
     try {
       const data = await this.executeQuery<{ issue: LinearIssue }>(organizationId, `query($id: String!) { issue(id: $id) { id identifier title description url priority state { id name } assignee { id name email } createdAt } }`, { id: issueId });

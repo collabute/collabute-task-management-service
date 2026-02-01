@@ -9,12 +9,17 @@ import {
   HttpCode,
   HttpStatus,
   UseGuards,
+  BadRequestException,
 } from '@nestjs/common';
 import { z } from 'zod';
 import { CurrentUser, InternalAuthGuard, type RequestUser } from '../common';
 import { ZodValidationPipe } from '../common/pipes';
 import { ExternalTasksService } from './external-tasks.service';
 import type { TaskProviderType, NormalizedTaskStatus } from '../providers/types';
+
+const VALID_TASK_STATUSES: NormalizedTaskStatus[] = [
+  'BACKLOG', 'TODO', 'IN_PROGRESS', 'IN_REVIEW', 'DONE', 'CANCELLED',
+];
 
 const SyncRequestSchema = z.object({
   providerType: z.enum(['LINEAR', 'JIRA', 'ASANA', 'MONDAY']).default('LINEAR'),
@@ -54,17 +59,87 @@ export class ExternalTasksController {
     @Query('limit') limit?: string,
     @Query('offset') offset?: string,
   ) {
+    let normalizedStatus: NormalizedTaskStatus | undefined;
+    if (status) {
+      const upper = status.toUpperCase();
+      if (!VALID_TASK_STATUSES.includes(upper as NormalizedTaskStatus)) {
+        throw new BadRequestException(`Invalid status. Must be one of: ${VALID_TASK_STATUSES.join(', ')}`);
+      }
+      normalizedStatus = upper as NormalizedTaskStatus;
+    }
+
+    const parsedLimit = this.parseIntParam(limit, 'limit');
+    const parsedOffset = this.parseIntParam(offset, 'offset');
+
     const result = await this.externalTasksService.listTasks(user.organizationId, {
       providerType,
-      status: status as any,
-      limit: limit ? parseInt(limit, 10) : undefined,
-      offset: offset ? parseInt(offset, 10) : undefined,
+      status: normalizedStatus,
+      limit: parsedLimit,
+      offset: parsedOffset,
     });
 
     return {
       tasks: result.tasks,
       total: result.total,
     };
+  }
+
+  @Get('stats')
+  async getStats(
+    @CurrentUser() user: RequestUser,
+    @Query('providerType') providerType?: TaskProviderType,
+  ) {
+    return this.externalTasksService.getTaskStats(user.organizationId, providerType);
+  }
+
+  @Get('my-tasks')
+  async getMyTasks(
+    @CurrentUser() user: RequestUser,
+    @Query('providerType') providerType?: TaskProviderType,
+    @Query('includeCompleted') includeCompleted?: string,
+    @Query('limit') limit?: string,
+  ) {
+    return this.externalTasksService.getMyTasks(user.organizationId, user.id, {
+      providerType,
+      includeCompleted: includeCompleted === 'true',
+      limit: this.parseIntParam(limit, 'limit'),
+    });
+  }
+
+  @Get('overdue')
+  async getOverdueTasks(
+    @CurrentUser() user: RequestUser,
+    @Query('providerType') providerType?: TaskProviderType,
+    @Query('limit') limit?: string,
+  ) {
+    return this.externalTasksService.getOverdueTasks(user.organizationId, {
+      providerType,
+      limit: this.parseIntParam(limit, 'limit'),
+    });
+  }
+
+  @Get('activity')
+  async getRecentActivity(
+    @CurrentUser() user: RequestUser,
+    @Query('providerType') providerType?: TaskProviderType,
+    @Query('hoursAgo') hoursAgo?: string,
+    @Query('limit') limit?: string,
+  ) {
+    const tasks = await this.externalTasksService.getRecentActivity(user.organizationId, {
+      providerType,
+      hoursAgo: this.parseIntParam(hoursAgo, 'hoursAgo'),
+      limit: this.parseIntParam(limit, 'limit'),
+    });
+    return { tasks };
+  }
+
+  @Get('team-members')
+  async getTeamMembers(
+    @CurrentUser() user: RequestUser,
+    @Query('providerType') providerType: TaskProviderType = 'LINEAR' as TaskProviderType,
+  ) {
+    const members = await this.externalTasksService.getTeamMembers(user.organizationId, providerType);
+    return { members };
   }
 
   @Get(':id')
@@ -139,5 +214,14 @@ export class ExternalTasksController {
     });
 
     return { task };
+  }
+
+  private parseIntParam(value: string | undefined, name: string): number | undefined {
+    if (!value) return undefined;
+    const parsed = parseInt(value, 10);
+    if (isNaN(parsed)) {
+      throw new BadRequestException(`Invalid ${name}: must be a number`);
+    }
+    return parsed;
   }
 }

@@ -36,7 +36,7 @@ export class VercelAiService {
 
   /**
    * Generate complete text response using AI SDK generateText
-   * Model format: "provider/model" (e.g., "groq/gpt-oss-120b")
+   * Model format: "provider/model" (e.g., "fireworks/kimi-k2.5")
    */
   async generateChatText(request: ChatCompletionRequest): Promise<string> {
     if (!this.gateway) {

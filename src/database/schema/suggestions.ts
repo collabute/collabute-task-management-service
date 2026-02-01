@@ -107,6 +107,12 @@ export const taskSuggestions = pgTable(
     // Inferred labels (Phase 2)
     inferredLabels: jsonb('inferred_labels').$type<InferredLabel[]>(),
 
+    // Triage metadata (Phase 2: Intelligent Task Triage)
+    triageTier: text('triage_tier'), // 'critical' | 'should-do' | 'nice-to-have'
+    triageReason: text('triage_reason'), // LLM explanation of tier assignment
+    triageScore: real('triage_score'), // 0-1 urgency/impact composite score
+    triagedAt: timestamp('triaged_at', { withTimezone: true }),
+
     // Provider targeting
     providerType: taskProviderTypeEnum('provider_type'),
     connectionId: text('connection_id'),

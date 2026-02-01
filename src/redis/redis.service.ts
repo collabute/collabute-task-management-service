@@ -1,33 +1,70 @@
-import { Injectable, OnModuleDestroy } from '@nestjs/common';
+import { Injectable, Logger, OnModuleDestroy } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import Redis from 'ioredis';
 
 @Injectable()
 export class RedisService implements OnModuleDestroy {
-  public readonly client: Redis;
+  private readonly logger = new Logger(RedisService.name);
+  private readonly client: Redis | null;
 
   constructor(private readonly configService: ConfigService) {
     const redisUrl = this.configService.get<string>('REDIS_URL');
-    this.client = new Redis(redisUrl ?? 'redis://localhost:6379');
+
+    if (!redisUrl) {
+      this.logger.warn('REDIS_URL not configured - Redis features disabled');
+      this.client = null;
+      return;
+    }
+
+    this.client = new Redis(redisUrl, {
+      lazyConnect: false,
+      maxRetriesPerRequest: 3,
+    });
+
+    this.client.on('connect', () => {
+      this.logger.log('Redis connected');
+    });
+
+    this.client.on('error', (error) => {
+      this.logger.error('Redis connection error', error);
+    });
   }
 
-  async onModuleDestroy() {
-    await this.client.quit();
+  isAvailable(): boolean {
+    return this.client !== null;
+  }
+
+  private ensureClient(): Redis {
+    if (!this.client) {
+      throw new Error('Redis is not configured');
+    }
+    return this.client;
+  }
+
+  async onModuleDestroy(): Promise<void> {
+    if (this.client) {
+      await this.client.quit();
+    }
   }
 
   async get(key: string): Promise<string | null> {
-    return this.client.get(key);
+    return this.ensureClient().get(key);
   }
 
   async set(key: string, value: string, ttlSeconds?: number): Promise<void> {
+    const client = this.ensureClient();
     if (ttlSeconds) {
-      await this.client.set(key, value, 'EX', ttlSeconds);
+      await client.set(key, value, 'EX', ttlSeconds);
     } else {
-      await this.client.set(key, value);
+      await client.set(key, value);
     }
   }
 
   async del(key: string): Promise<void> {
-    await this.client.del(key);
+    await this.ensureClient().del(key);
+  }
+
+  async publish(channel: string, message: string): Promise<void> {
+    await this.ensureClient().publish(channel, message);
   }
 }

@@ -40,6 +40,7 @@
     "express": "^5.0.0",
     "inngest": "^3.0.0",
     "ioredis": "^5.4.0",
+    "langfuse": "^3.38.6",
     "nestjs-pino": "^4.0.0",
     "pg": "^8.13.0",
     "pino": "^10.0.0",

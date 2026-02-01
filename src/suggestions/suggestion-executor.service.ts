@@ -8,6 +8,7 @@ import {
   type SuggestionStatus,
 } from '../database/schema';
 import { TaskProviderFactoryService } from '../providers';
+import { ContextPublisherService } from '../context-graph/context-publisher.service';
 import type {
   ApproveSuggestionInput,
   RejectSuggestionInput,
@@ -21,6 +22,7 @@ export class SuggestionExecutorService {
   constructor(
     private readonly drizzle: DrizzleService,
     private readonly providerFactory: TaskProviderFactoryService,
+    private readonly contextPublisher: ContextPublisherService,
   ) {}
 
   async approve(input: ApproveSuggestionInput): Promise<SuggestionExecutionResult> {
@@ -61,6 +63,36 @@ export class SuggestionExecutorService {
       { result },
     );
 
+    // Publish context event for graph storage
+    const modifications = input.modifications;
+    const finalAssigneeId = modifications?.assigneeId ?? suggestion.suggestedAssigneeId;
+    void this.contextPublisher.publishSuggestionReviewed({
+      suggestionId: suggestion.id,
+      organizationId: suggestion.organizationId,
+      userId: input.userId,
+      action: 'approved',
+      suggestionType: suggestion.type,
+      originalConfidence: suggestion.confidence,
+      modifications: modifications
+        ? {
+            titleModified: !!modifications.title && modifications.title !== suggestion.suggestedTitle,
+            descriptionModified:
+              !!modifications.description && modifications.description !== suggestion.suggestedDescription,
+            priorityModified:
+              !!modifications.priority && modifications.priority !== suggestion.suggestedPriority,
+            dueDateModified:
+              !!modifications.dueDate &&
+              modifications.dueDate?.getTime() !== suggestion.suggestedDueDate?.getTime(),
+            assigneeModified:
+              !!modifications.assigneeId && modifications.assigneeId !== suggestion.suggestedAssigneeId,
+          }
+        : undefined,
+      createdExternalTaskId: result.externalTaskId,
+      createdExternalTaskKey: result.externalTaskKey,
+      sourceMeetingId: suggestion.sourceMeetingId ?? undefined,
+      assigneeUserId: finalAssigneeId ?? undefined,
+    });
+
     return result;
   }
 
@@ -97,6 +129,18 @@ export class SuggestionExecutorService {
       'REJECTED',
       { reason: input.reason },
     );
+
+    // Publish context event for graph storage
+    void this.contextPublisher.publishSuggestionReviewed({
+      suggestionId: suggestion.id,
+      organizationId: suggestion.organizationId,
+      userId: input.userId,
+      action: 'rejected',
+      suggestionType: suggestion.type,
+      originalConfidence: suggestion.confidence,
+      rejectionReason: input.reason,
+      sourceMeetingId: suggestion.sourceMeetingId ?? undefined,
+    });
 
     this.logger.log(`Suggestion ${input.suggestionId} rejected by ${input.userId}`);
   }

@@ -1,5 +1,5 @@
 import { Injectable, Logger } from '@nestjs/common';
-import { VercelAiService } from '../ai';
+import { VercelAiService, LangfuseService } from '../ai';
 import type { SuggestionWithDetails } from './suggestion.types';
 
 const DEFAULT_MODEL = 'anthropic/claude-3-5-haiku-20241022';
@@ -37,7 +37,10 @@ export interface GenerateTaskUpdateInput {
 export class NotificationGeneratorService {
   private readonly logger = new Logger(NotificationGeneratorService.name);
 
-  constructor(private readonly aiService: VercelAiService) {}
+  constructor(
+    private readonly aiService: VercelAiService,
+    private readonly langfuse: LangfuseService,
+  ) {}
 
   /**
    * Generate notification content for new suggestions from a meeting
@@ -109,6 +112,17 @@ export class NotificationGeneratorService {
     prompt: string,
     context: string,
   ): Promise<NotificationContent> {
+    const trace = this.langfuse.createTrace({
+      name: 'notification-generation',
+      input: { context, promptLength: prompt.length },
+    });
+
+    const generation = trace?.generation({
+      name: context,
+      model: DEFAULT_MODEL,
+      input: { prompt },
+    });
+
     const systemPrompt = `You are a notification writer for a meeting productivity app.
 Your job is to write concise, friendly notification content.
 
@@ -121,20 +135,32 @@ Rules:
 
 Output JSON: { "title": "...", "description": "..." }`;
 
-    const response = await this.aiService.generateJson<NotificationContent>(
-      {
-        model: DEFAULT_MODEL,
-        messages: [
-          { role: 'system', content: systemPrompt },
-          { role: 'user', content: prompt },
-        ],
-        temperature: 0.4,
-      },
-      (text) => JSON.parse(text),
-    );
+    try {
+      const response = await this.aiService.generateJson<NotificationContent>(
+        {
+          model: DEFAULT_MODEL,
+          messages: [
+            { role: 'system', content: systemPrompt },
+            { role: 'user', content: prompt },
+          ],
+          temperature: 0.4,
+        },
+        (text) => JSON.parse(text),
+      );
 
-    this.logger.debug(`Generated ${context} notification: ${response.title}`);
-    return response;
+      generation?.end({ output: response });
+      trace?.update({ output: response });
+      this.langfuse.flush().catch(() => {});
+
+      this.logger.debug(`Generated ${context} notification: ${response.title}`);
+      return response;
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Unknown error';
+      generation?.end({ output: null, statusMessage: message });
+      trace?.update({ output: { error: message } });
+      this.langfuse.flush().catch(() => {});
+      throw error;
+    }
   }
 
   private buildSuggestionPrompt(input: GenerateNotificationInput): string {

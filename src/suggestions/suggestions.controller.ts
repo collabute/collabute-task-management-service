@@ -9,11 +9,13 @@ import {
   HttpCode,
   HttpStatus,
   UseGuards,
+  BadRequestException,
 } from '@nestjs/common';
 import { InternalAuthGuard } from '../common/guards';
 import { SuggestionsService } from './suggestions.service';
 import { SuggestionGeneratorService } from './suggestion-generator.service';
 import { SuggestionExecutorService } from './suggestion-executor.service';
+import { TriageService } from './triage.service';
 import type { SuggestionStatus, TaskProviderType, NormalizedTaskPriority } from '../database/schema';
 
 interface ListSuggestionsQuery {
@@ -96,6 +98,7 @@ export class SuggestionsController {
     private readonly suggestionsService: SuggestionsService,
     private readonly generatorService: SuggestionGeneratorService,
     private readonly executorService: SuggestionExecutorService,
+    private readonly triageService: TriageService,
   ) {}
 
   @Get()
@@ -108,8 +111,8 @@ export class SuggestionsController {
       userId: query.userId,
       status: query.status,
       meetingId: query.meetingId,
-      limit: query.limit ? parseInt(query.limit, 10) : undefined,
-      offset: query.offset ? parseInt(query.offset, 10) : undefined,
+      limit: this.parseIntParam(query.limit, 'limit'),
+      offset: this.parseIntParam(query.offset, 'offset'),
     });
 
     return { suggestions };
@@ -158,6 +161,14 @@ export class SuggestionsController {
       meetingStartTime: body.meetingStartTime ? new Date(body.meetingStartTime) : undefined,
       sprintEndDate: body.sprintEndDate ? new Date(body.sprintEndDate) : undefined,
     });
+
+    // Fire-and-forget triage after generation
+    if (suggestionIds.length > 0) {
+      void this.triageService.triageSuggestions(
+        suggestionIds,
+        body.organizationId,
+      );
+    }
 
     return {
       success: true,
@@ -215,5 +226,14 @@ export class SuggestionsController {
     );
 
     return { suggestion };
+  }
+
+  private parseIntParam(value: string | undefined, name: string): number | undefined {
+    if (!value) return undefined;
+    const parsed = parseInt(value, 10);
+    if (isNaN(parsed)) {
+      throw new BadRequestException(`Invalid ${name}: must be a number`);
+    }
+    return parsed;
   }
 }

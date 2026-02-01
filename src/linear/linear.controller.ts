@@ -24,8 +24,8 @@ export class LinearController {
   initiateOAuth(@CurrentUser() user: RequestUser, @Res() res: Response): void {
     if (!this.oauthService.isConfigured()) throw new BadRequestException('Linear integration is not configured');
     if (!user.organizationId) throw new BadRequestException('User must be part of an organization');
-    this.logger.log(`Initiating Linear OAuth for org ${user.organizationId}`);
-    const url = this.oauthService.getInstallUrl(user.organizationId);
+    this.logger.log(`Initiating Linear OAuth for org ${user.organizationId}, user ${user.id}`);
+    const url = this.oauthService.getInstallUrl(user.organizationId, user.id);
     res.redirect(url);
   }
 
@@ -34,8 +34,8 @@ export class LinearController {
   getAuthUrl(@CurrentUser() user: RequestUser): { url: string } {
     if (!this.oauthService.isConfigured()) throw new BadRequestException('Linear integration is not configured');
     if (!user.organizationId) throw new BadRequestException('User must be part of an organization');
-    this.logger.log(`Getting Linear OAuth URL for org ${user.organizationId}`);
-    const url = this.oauthService.getInstallUrl(user.organizationId);
+    this.logger.log(`Getting Linear OAuth URL for org ${user.organizationId}, user ${user.id}`);
+    const url = this.oauthService.getInstallUrl(user.organizationId, user.id);
     return { url };
   }
 

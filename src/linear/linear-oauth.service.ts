@@ -1,9 +1,17 @@
 import { BadRequestException, Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { eq, and } from 'drizzle-orm';
+import { createHmac, randomBytes } from 'crypto';
 import { TokenEncryptionService } from '../common';
-import { DrizzleService, linearIdentities, linearTeams, linearWorkspaces, taskLinearIssues, taskProviderConnections } from '../database';
+import { DrizzleService, linearIdentities, linearTeams, linearWorkspaces, taskLinearIssues, taskProviderConnections, providerUserMappings } from '../database';
 import type { LinearGraphQLResponse, LinearOAuthTokenResponse, LinearWorkspaceStatus, ViewerQueryResponse } from './linear.types';
+
+interface OAuthState {
+  organizationId: string;
+  userId: string;
+  nonce: string;
+  signature: string;
+}
 
 @Injectable()
 export class LinearOAuthService {
@@ -11,6 +19,7 @@ export class LinearOAuthService {
   private readonly clientId: string;
   private readonly clientSecret: string;
   private readonly redirectUri: string;
+  private readonly hmacSecret: string;
 
   constructor(
     private readonly configService: ConfigService,
@@ -19,23 +28,55 @@ export class LinearOAuthService {
   ) {
     this.clientId = this.configService.get<string>('LINEAR_CLIENT_ID') ?? '';
     this.clientSecret = this.configService.get<string>('LINEAR_CLIENT_SECRET') ?? '';
+    this.hmacSecret = this.configService.get<string>('INTERNAL_SERVICE_KEY') ?? 'default-hmac-secret';
     const appUrl = this.configService.get<string>('APP_URL') ?? 'http://localhost:3004';
     this.redirectUri = `${appUrl}/api/linear/oauth/callback`;
   }
 
-  getInstallUrl(organizationId: string): string {
+  getInstallUrl(organizationId: string, userId: string): string {
     const scopes = ['read', 'write'].join(',');
+    const nonce = randomBytes(16).toString('hex');
+    const payload = `${organizationId}:${userId}:${nonce}`;
+    const signature = createHmac('sha256', this.hmacSecret).update(payload).digest('hex');
+
+    const state: OAuthState = { organizationId, userId, nonce, signature };
     const params = new URLSearchParams({
       client_id: this.clientId,
       redirect_uri: this.redirectUri,
       response_type: 'code',
       scope: scopes,
-      state: organizationId,
+      state: Buffer.from(JSON.stringify(state)).toString('base64'),
     });
     return `https://linear.app/oauth/authorize?${params.toString()}`;
   }
 
-  async handleCallback(code: string, organizationId: string): Promise<void> {
+  private parseOAuthState(stateParam: string): Omit<OAuthState, 'nonce' | 'signature'> {
+    try {
+      const decoded = Buffer.from(stateParam, 'base64').toString('utf-8');
+      const state = JSON.parse(decoded) as OAuthState;
+
+      if (state.organizationId && state.userId && state.nonce && state.signature) {
+        // Verify HMAC signature to prevent CSRF
+        const payload = `${state.organizationId}:${state.userId}:${state.nonce}`;
+        const expectedSignature = createHmac('sha256', this.hmacSecret).update(payload).digest('hex');
+
+        if (state.signature !== expectedSignature) {
+          throw new BadRequestException('Invalid OAuth state signature');
+        }
+
+        return { organizationId: state.organizationId, userId: state.userId };
+      }
+    } catch (error) {
+      if (error instanceof BadRequestException) throw error;
+      // Fall back to legacy format
+    }
+    // Legacy: state was just the organizationId (no CSRF protection)
+    return { organizationId: stateParam, userId: '' };
+  }
+
+  async handleCallback(code: string, stateParam: string): Promise<void> {
+    const { organizationId, userId } = this.parseOAuthState(stateParam);
+
     const tokenResponse = await fetch('https://api.linear.app/oauth/token', {
       method: 'POST',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
@@ -108,7 +149,10 @@ export class LinearOAuthService {
       )
       .limit(1);
 
+    let connectionId: string;
+
     if (existingConnection) {
+      connectionId = existingConnection.id;
       await this.drizzle.db
         .update(taskProviderConnections)
         .set({
@@ -118,7 +162,7 @@ export class LinearOAuthService {
         })
         .where(eq(taskProviderConnections.id, existingConnection.id));
     } else {
-      await this.drizzle.db.insert(taskProviderConnections).values({
+      const [newConnection] = await this.drizzle.db.insert(taskProviderConnections).values({
         providerType: 'LINEAR',
         providerWorkspaceId: linearOrg.id,
         providerWorkspaceName: linearOrg.name,
@@ -126,7 +170,47 @@ export class LinearOAuthService {
         tokenExpiresAt,
         organizationId,
         installerUserId: viewer.id,
-      });
+      }).returning();
+      connectionId = newConnection.id;
+    }
+
+    // Create user mapping if we have a userId (links Collabute user to Linear user)
+    if (userId && connectionId) {
+      const [existingMapping] = await this.drizzle.db
+        .select()
+        .from(providerUserMappings)
+        .where(
+          and(
+            eq(providerUserMappings.userId, userId),
+            eq(providerUserMappings.connectionId, connectionId),
+          ),
+        )
+        .limit(1);
+
+      if (existingMapping) {
+        // Update existing mapping
+        await this.drizzle.db
+          .update(providerUserMappings)
+          .set({
+            providerUserId: viewer.id,
+            providerEmail: viewer.email ?? null,
+            providerDisplayName: viewer.name,
+            matchConfidence: 'oauth',
+          })
+          .where(eq(providerUserMappings.id, existingMapping.id));
+        this.logger.log(`Updated Linear user mapping for user ${userId}`);
+      } else {
+        // Create new mapping
+        await this.drizzle.db.insert(providerUserMappings).values({
+          userId,
+          connectionId,
+          providerUserId: viewer.id,
+          providerEmail: viewer.email ?? null,
+          providerDisplayName: viewer.name,
+          matchConfidence: 'oauth',
+        });
+        this.logger.log(`Created Linear user mapping for user ${userId} -> ${viewer.id}`);
+      }
     }
 
     this.logger.log(`Linear workspace ${linearOrg.name} connected to org ${organizationId}`);
