@@ -44,6 +44,10 @@ export const envSchema = z.object({
   // URLs
   APP_URL: optionalUrlString().default('http://localhost:3004'),
   FRONTEND_URL: optionalUrlString().default('http://localhost:3001'),
+  API_GATEWAY_URL: optionalUrlString(),
+
+  // Internal Service Authentication
+  INTERNAL_SERVICE_KEY: z.string().optional(),
 
   // CORS
   CORS_ORIGINS: z.string().optional(),
