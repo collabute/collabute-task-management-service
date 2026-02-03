@@ -2,7 +2,10 @@ import { Injectable, Logger } from '@nestjs/common';
 import { eq, and, desc, sql } from 'drizzle-orm';
 import { DrizzleService } from '../database/drizzle.service';
 import { taskSuggestions, type SuggestionStatus } from '../database/schema';
-import type { ListSuggestionsInput, SuggestionWithDetails } from './suggestion.types';
+import type {
+  ListSuggestionsInput,
+  SuggestionWithDetails,
+} from './suggestion.types';
 
 @Injectable()
 export class SuggestionsService {
@@ -11,7 +14,9 @@ export class SuggestionsService {
   constructor(private readonly drizzle: DrizzleService) {}
 
   async list(input: ListSuggestionsInput): Promise<SuggestionWithDetails[]> {
-    const conditions = [eq(taskSuggestions.organizationId, input.organizationId)];
+    const conditions = [
+      eq(taskSuggestions.organizationId, input.organizationId),
+    ];
 
     if (input.userId) {
       conditions.push(eq(taskSuggestions.createdForUserId, input.userId));
@@ -122,7 +127,10 @@ export class SuggestionsService {
     };
   }
 
-  async getPendingCount(organizationId: string, userId?: string): Promise<number> {
+  async getPendingCount(
+    organizationId: string,
+    userId?: string,
+  ): Promise<number> {
     const conditions = [
       eq(taskSuggestions.organizationId, organizationId),
       eq(taskSuggestions.status, 'PENDING'),

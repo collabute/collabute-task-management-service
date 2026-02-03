@@ -36,7 +36,9 @@ export const taskProviderConnections = pgTable(
 
     installerUserId: text('installer_user_id'),
 
-    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    createdAt: timestamp('created_at', { withTimezone: true })
+      .notNull()
+      .defaultNow(),
     updatedAt: timestamp('updated_at', { withTimezone: true })
       .notNull()
       .defaultNow()
@@ -49,8 +51,12 @@ export const taskProviderConnections = pgTable(
       table.organizationId,
       table.providerType,
     ),
-    orgIdIdx: index('task_provider_connections_org_id_idx').on(table.organizationId),
-    providerTypeIdx: index('task_provider_connections_provider_type_idx').on(table.providerType),
+    orgIdIdx: index('task_provider_connections_org_id_idx').on(
+      table.organizationId,
+    ),
+    providerTypeIdx: index('task_provider_connections_provider_type_idx').on(
+      table.providerType,
+    ),
   }),
 );
 
@@ -66,7 +72,9 @@ export const providerUserMappings = pgTable(
 
     matchConfidence: text('match_confidence'),
 
-    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    createdAt: timestamp('created_at', { withTimezone: true })
+      .notNull()
+      .defaultNow(),
     updatedAt: timestamp('updated_at', { withTimezone: true })
       .notNull()
       .defaultNow()
@@ -77,7 +85,9 @@ export const providerUserMappings = pgTable(
   },
   (table) => ({
     userIdIdx: index('provider_user_mappings_user_id_idx').on(table.userId),
-    providerUserIdIdx: index('provider_user_mappings_provider_user_id_idx').on(table.providerUserId),
+    providerUserIdIdx: index('provider_user_mappings_provider_user_id_idx').on(
+      table.providerUserId,
+    ),
     userConnectionUnique: unique('provider_user_mappings_user_connection').on(
       table.userId,
       table.connectionId,
@@ -85,5 +95,7 @@ export const providerUserMappings = pgTable(
   }),
 );
 
-export type TaskProviderConnection = InferSelectModel<typeof taskProviderConnections>;
+export type TaskProviderConnection = InferSelectModel<
+  typeof taskProviderConnections
+>;
 export type ProviderUserMapping = InferSelectModel<typeof providerUserMappings>;

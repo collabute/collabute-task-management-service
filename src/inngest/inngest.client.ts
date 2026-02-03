@@ -12,13 +12,21 @@ import type {
 
 type TaskManagementEvents = {
   'task-management/linear-issue.synced': { data: LinearIssueSyncedEventData };
-  'task-management/external-webhook.received': { data: ExternalWebhookReceivedEventData };
-  'task-management/external-task-sync.requested': { data: ExternalTaskSyncRequestedEventData };
-  'task-management/suggestion-generation.requested': { data: SuggestionGenerationRequestedEventData };
+  'task-management/external-webhook.received': {
+    data: ExternalWebhookReceivedEventData;
+  };
+  'task-management/external-task-sync.requested': {
+    data: ExternalTaskSyncRequestedEventData;
+  };
+  'task-management/suggestion-generation.requested': {
+    data: SuggestionGenerationRequestedEventData;
+  };
   // Cross-service event (listened to, emitted by meeting-service)
   'meeting/processing.completed': { data: MeetingProcessingCompletedEventData };
   // User notification events
-  'notification/user-notification.requested': { data: UserNotificationRequestedEventData };
+  'notification/user-notification.requested': {
+    data: UserNotificationRequestedEventData;
+  };
   'task-management/suggestions.created': { data: SuggestionsCreatedEventData };
   'task-management/task.approved': { data: TaskApprovedEventData };
 };

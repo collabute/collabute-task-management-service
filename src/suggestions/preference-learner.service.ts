@@ -1,7 +1,10 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { eq, and, gte, sql, desc } from 'drizzle-orm';
 import { DrizzleService } from '../database/drizzle.service';
-import { suggestionFeedback, type NormalizedTaskPriority } from '../database/schema';
+import {
+  suggestionFeedback,
+  type NormalizedTaskPriority,
+} from '../database/schema';
 import type { LearnedPreferences } from './suggestion.types';
 
 const MIN_FEEDBACK_COUNT = 5; // Minimum samples needed for learning
@@ -135,9 +138,9 @@ export class PreferenceLearnerService {
     return {
       totalApproved: approved.length,
       totalRejected: rejected.length,
-      modificationRate: approved.length > 0 ? modified.length / approved.length : 0,
-      mostModifiedField:
-        mostModifiedField[1] > 0 ? mostModifiedField[0] : null,
+      modificationRate:
+        approved.length > 0 ? modified.length / approved.length : 0,
+      mostModifiedField: mostModifiedField[1] > 0 ? mostModifiedField[0] : null,
     };
   }
 
@@ -188,7 +191,9 @@ export class PreferenceLearnerService {
   private analyzeTitlePatterns(
     feedback: (typeof suggestionFeedback.$inferSelect)[],
   ): LearnedPreferences['titlePatterns'] {
-    const titleModified = feedback.filter((f) => f.titleModified && f.finalTitle);
+    const titleModified = feedback.filter(
+      (f) => f.titleModified && f.finalTitle,
+    );
 
     if (titleModified.length < 3) {
       return undefined;

@@ -18,49 +18,93 @@ export class InngestService {
   async emitLinearIssueSynced(data: LinearIssueSyncedEventData): Promise<void> {
     try {
       await inngest.send({ name: INNGEST_EVENTS.LINEAR_ISSUE_SYNCED, data });
-      this.logger.debug(`Emitted ${INNGEST_EVENTS.LINEAR_ISSUE_SYNCED} for task ${data.taskId}`);
+      this.logger.debug(
+        `Emitted ${INNGEST_EVENTS.LINEAR_ISSUE_SYNCED} for task ${data.taskId}`,
+      );
     } catch (error) {
       this.logger.error('Failed to emit linear issue synced event', error);
     }
   }
 
-  async emitExternalWebhookReceived(data: ExternalWebhookReceivedEventData): Promise<void> {
+  async emitExternalWebhookReceived(
+    data: ExternalWebhookReceivedEventData,
+  ): Promise<void> {
     try {
-      await inngest.send({ name: INNGEST_EVENTS.EXTERNAL_WEBHOOK_RECEIVED, data });
-      this.logger.debug(`Emitted ${INNGEST_EVENTS.EXTERNAL_WEBHOOK_RECEIVED} for ${data.eventType}`);
+      await inngest.send({
+        name: INNGEST_EVENTS.EXTERNAL_WEBHOOK_RECEIVED,
+        data,
+      });
+      this.logger.debug(
+        `Emitted ${INNGEST_EVENTS.EXTERNAL_WEBHOOK_RECEIVED} for ${data.eventType}`,
+      );
     } catch (error) {
-      this.logger.error('Failed to emit external webhook received event', error);
+      this.logger.error(
+        'Failed to emit external webhook received event',
+        error,
+      );
     }
   }
 
-  async emitExternalTaskSyncRequested(data: ExternalTaskSyncRequestedEventData): Promise<void> {
+  async emitExternalTaskSyncRequested(
+    data: ExternalTaskSyncRequestedEventData,
+  ): Promise<void> {
     try {
-      await inngest.send({ name: INNGEST_EVENTS.EXTERNAL_TASK_SYNC_REQUESTED, data });
-      this.logger.debug(`Emitted ${INNGEST_EVENTS.EXTERNAL_TASK_SYNC_REQUESTED} for org ${data.organizationId}`);
+      await inngest.send({
+        name: INNGEST_EVENTS.EXTERNAL_TASK_SYNC_REQUESTED,
+        data,
+      });
+      this.logger.debug(
+        `Emitted ${INNGEST_EVENTS.EXTERNAL_TASK_SYNC_REQUESTED} for org ${data.organizationId}`,
+      );
     } catch (error) {
-      this.logger.error('Failed to emit external task sync requested event', error);
+      this.logger.error(
+        'Failed to emit external task sync requested event',
+        error,
+      );
     }
   }
 
-  async emitSuggestionGenerationRequested(data: SuggestionGenerationRequestedEventData): Promise<void> {
+  async emitSuggestionGenerationRequested(
+    data: SuggestionGenerationRequestedEventData,
+  ): Promise<void> {
     try {
-      await inngest.send({ name: INNGEST_EVENTS.SUGGESTION_GENERATION_REQUESTED, data });
-      this.logger.debug(`Emitted ${INNGEST_EVENTS.SUGGESTION_GENERATION_REQUESTED} for meeting ${data.meetingId}`);
+      await inngest.send({
+        name: INNGEST_EVENTS.SUGGESTION_GENERATION_REQUESTED,
+        data,
+      });
+      this.logger.debug(
+        `Emitted ${INNGEST_EVENTS.SUGGESTION_GENERATION_REQUESTED} for meeting ${data.meetingId}`,
+      );
     } catch (error) {
-      this.logger.error('Failed to emit suggestion generation requested event', error);
+      this.logger.error(
+        'Failed to emit suggestion generation requested event',
+        error,
+      );
     }
   }
 
-  async emitUserNotificationRequested(data: UserNotificationRequestedEventData): Promise<void> {
+  async emitUserNotificationRequested(
+    data: UserNotificationRequestedEventData,
+  ): Promise<void> {
     try {
-      await inngest.send({ name: INNGEST_EVENTS.USER_NOTIFICATION_REQUESTED, data });
-      this.logger.debug(`Emitted ${INNGEST_EVENTS.USER_NOTIFICATION_REQUESTED} for user ${data.userId}`);
+      await inngest.send({
+        name: INNGEST_EVENTS.USER_NOTIFICATION_REQUESTED,
+        data,
+      });
+      this.logger.debug(
+        `Emitted ${INNGEST_EVENTS.USER_NOTIFICATION_REQUESTED} for user ${data.userId}`,
+      );
     } catch (error) {
-      this.logger.error('Failed to emit user notification requested event', error);
+      this.logger.error(
+        'Failed to emit user notification requested event',
+        error,
+      );
     }
   }
 
-  async emitSuggestionsCreated(data: SuggestionsCreatedEventData): Promise<void> {
+  async emitSuggestionsCreated(
+    data: SuggestionsCreatedEventData,
+  ): Promise<void> {
     try {
       await inngest.send({ name: INNGEST_EVENTS.SUGGESTIONS_CREATED, data });
       this.logger.debug(

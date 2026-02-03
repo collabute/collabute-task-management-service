@@ -141,13 +141,23 @@ export class ExternalTasksService {
       organizationId,
       connectionId: connection.id,
       accessToken: decryptedToken,
-      refreshToken: connection.refreshToken ? this.tokenEncryption.decrypt(connection.refreshToken) : undefined,
+      refreshToken: connection.refreshToken
+        ? this.tokenEncryption.decrypt(connection.refreshToken)
+        : undefined,
       tokenExpiresAt: connection.tokenExpiresAt ?? undefined,
     };
 
-    const provider = await this.providerFactory.getProvider(providerType, config);
+    const provider = await this.providerFactory.getProvider(
+      providerType,
+      config,
+    );
 
-    const result: SyncResult = { created: 0, updated: 0, deleted: 0, errors: [] };
+    const result: SyncResult = {
+      created: 0,
+      updated: 0,
+      deleted: 0,
+      errors: [],
+    };
 
     try {
       // Determine sync strategy
@@ -158,7 +168,8 @@ export class ExternalTasksService {
         tasks = await provider.getTasksSince(since, options?.projectId);
       } else {
         const listOptions: ListTasksOptions = {
-          projectId: options?.projectId ?? connection.defaultProjectId ?? undefined,
+          projectId:
+            options?.projectId ?? connection.defaultProjectId ?? undefined,
           limit: 100,
         };
         const response = await provider.listTasks(listOptions);
@@ -170,7 +181,10 @@ export class ExternalTasksService {
       // Upsert tasks to cache
       for (const task of tasks) {
         try {
-          const existing = await this.getTaskByExternalId(connection.id, task.externalId);
+          const existing = await this.getTaskByExternalId(
+            connection.id,
+            task.externalId,
+          );
 
           if (existing) {
             await this.drizzle.db
@@ -261,7 +275,10 @@ export class ExternalTasksService {
       accessToken: decryptedToken,
     };
 
-    const provider = await this.providerFactory.getProvider(providerType, config);
+    const provider = await this.providerFactory.getProvider(
+      providerType,
+      config,
+    );
 
     const projectId = input.projectId ?? connection.defaultProjectId;
     if (!projectId) {
@@ -469,7 +486,11 @@ export class ExternalTasksService {
 
     const conditions = [
       eq(externalTasks.organizationId, organizationId),
-      or(...externalUserIds.map((id) => eq(externalTasks.assigneeExternalId, id))),
+      or(
+        ...externalUserIds.map((id) =>
+          eq(externalTasks.assigneeExternalId, id),
+        ),
+      ),
     ];
 
     if (options?.providerType) {
@@ -486,7 +507,10 @@ export class ExternalTasksService {
       .select()
       .from(externalTasks)
       .where(and(...conditions))
-      .orderBy(desc(externalTasks.priority), desc(externalTasks.externalUpdatedAt))
+      .orderBy(
+        desc(externalTasks.priority),
+        desc(externalTasks.externalUpdatedAt),
+      )
       .limit(options?.limit ?? 20);
 
     // Count overdue
@@ -572,7 +596,9 @@ export class ExternalTasksService {
   async getTeamMembers(
     organizationId: string,
     providerType: TaskProviderType,
-  ): Promise<Array<{ externalId: string; displayName: string; email: string | null }>> {
+  ): Promise<
+    Array<{ externalId: string; displayName: string; email: string | null }>
+  > {
     const connection = await this.getConnection(organizationId, providerType);
     if (!connection) {
       return [];
@@ -585,7 +611,10 @@ export class ExternalTasksService {
       accessToken: decryptedToken,
     };
 
-    const provider = await this.providerFactory.getProvider(providerType, config);
+    const provider = await this.providerFactory.getProvider(
+      providerType,
+      config,
+    );
     const projectId = connection.defaultProjectId ?? undefined;
 
     try {

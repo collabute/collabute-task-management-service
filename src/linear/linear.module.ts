@@ -7,7 +7,12 @@ import { LinearController, TaskLinearController } from './linear.controller';
 
 @Module({
   controllers: [LinearController, TaskLinearController],
-  providers: [LinearOAuthService, LinearApiService, LinearUserMatcherService, LinearSyncService],
+  providers: [
+    LinearOAuthService,
+    LinearApiService,
+    LinearUserMatcherService,
+    LinearSyncService,
+  ],
   exports: [LinearApiService, LinearUserMatcherService, LinearSyncService],
 })
 export class LinearModule {}

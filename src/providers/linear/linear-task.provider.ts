@@ -72,7 +72,9 @@ export class LinearTaskProvider implements TaskProvider {
     }
     const token = this.config.accessToken;
     // Log first 10 chars to verify token format (should start with lin_api_ or similar)
-    this.logger.debug(`Using token starting with: ${token.substring(0, 10)}...`);
+    this.logger.debug(
+      `Using token starting with: ${token.substring(0, 10)}...`,
+    );
     return token;
   }
 
@@ -91,8 +93,12 @@ export class LinearTaskProvider implements TaskProvider {
 
     if (!response.ok) {
       const errorBody = await response.text();
-      this.logger.error(`Linear API request failed: ${response.status} - ${errorBody}`);
-      throw new Error(`Linear API request failed: ${response.status} - ${errorBody}`);
+      this.logger.error(
+        `Linear API request failed: ${response.status} - ${errorBody}`,
+      );
+      throw new Error(
+        `Linear API request failed: ${response.status} - ${errorBody}`,
+      );
     }
 
     const result = (await response.json()) as {
@@ -300,7 +306,9 @@ export class LinearTaskProvider implements TaskProvider {
       after: options.cursor,
     });
 
-    const items = data.issues.nodes.map((issue) => this.toNormalizedTask(issue));
+    const items = data.issues.nodes.map((issue) =>
+      this.toNormalizedTask(issue),
+    );
 
     // Filter by status if specified
     const filtered = options.statuses?.length
@@ -341,7 +349,10 @@ export class LinearTaskProvider implements TaskProvider {
     return data.issueSearch.nodes.map((issue) => this.toNormalizedTask(issue));
   }
 
-  async getTasksSince(since: Date, projectId?: string): Promise<NormalizedTask[]> {
+  async getTasksSince(
+    since: Date,
+    projectId?: string,
+  ): Promise<NormalizedTask[]> {
     const query = `
       query($teamId: ID, $since: DateTime!) {
         issues(
@@ -483,7 +494,9 @@ export class LinearTaskProvider implements TaskProvider {
     return mapPriorityToLinear(priority);
   }
 
-  mapPriorityFromProvider(providerPriority: number | string): NormalizedTaskPriority {
+  mapPriorityFromProvider(
+    providerPriority: number | string,
+  ): NormalizedTaskPriority {
     const numPriority =
       typeof providerPriority === 'string'
         ? parseInt(providerPriority, 10)

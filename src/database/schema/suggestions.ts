@@ -98,11 +98,17 @@ export const taskSuggestions = pgTable(
 
     // Deduplication (Phase 1)
     duplicateOf: text('duplicate_of'), // External task ID if duplicate
-    duplicateIndicator: jsonb('duplicate_indicator').$type<DuplicateIndicator>(),
+    duplicateIndicator: jsonb(
+      'duplicate_indicator',
+    ).$type<DuplicateIndicator>(),
 
     // Related issues (Phase 2)
-    relatedExternalTaskIds: jsonb('related_external_task_ids').$type<string[]>(),
-    relatedExternalTaskKeys: jsonb('related_external_task_keys').$type<string[]>(),
+    relatedExternalTaskIds: jsonb('related_external_task_ids').$type<
+      string[]
+    >(),
+    relatedExternalTaskKeys: jsonb('related_external_task_keys').$type<
+      string[]
+    >(),
 
     // Inferred labels (Phase 2)
     inferredLabels: jsonb('inferred_labels').$type<InferredLabel[]>(),
@@ -274,7 +280,9 @@ export const suggestionFeedback = pgTable(
 
     // Diff flags for quick analysis
     titleModified: boolean('title_modified').notNull().default(false),
-    descriptionModified: boolean('description_modified').notNull().default(false),
+    descriptionModified: boolean('description_modified')
+      .notNull()
+      .default(false),
     priorityModified: boolean('priority_modified').notNull().default(false),
     dueDateModified: boolean('due_date_modified').notNull().default(false),
     assigneeModified: boolean('assignee_modified').notNull().default(false),

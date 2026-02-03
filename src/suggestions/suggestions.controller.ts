@@ -16,7 +16,11 @@ import { SuggestionsService } from './suggestions.service';
 import { SuggestionGeneratorService } from './suggestion-generator.service';
 import { SuggestionExecutorService } from './suggestion-executor.service';
 import { TriageService } from './triage.service';
-import type { SuggestionStatus, TaskProviderType, NormalizedTaskPriority } from '../database/schema';
+import type {
+  SuggestionStatus,
+  TaskProviderType,
+  NormalizedTaskPriority,
+} from '../database/schema';
 
 interface ListSuggestionsQuery {
   userId?: string;
@@ -158,8 +162,12 @@ export class SuggestionsController {
       linearTeamMembers: body.linearTeamMembers,
       transcriptSegments: body.transcriptSegments,
       existingTasks: body.existingTasks,
-      meetingStartTime: body.meetingStartTime ? new Date(body.meetingStartTime) : undefined,
-      sprintEndDate: body.sprintEndDate ? new Date(body.sprintEndDate) : undefined,
+      meetingStartTime: body.meetingStartTime
+        ? new Date(body.meetingStartTime)
+        : undefined,
+      sprintEndDate: body.sprintEndDate
+        ? new Date(body.sprintEndDate)
+        : undefined,
     });
 
     // Fire-and-forget triage after generation
@@ -179,10 +187,7 @@ export class SuggestionsController {
 
   @Post(':id/approve')
   @HttpCode(HttpStatus.OK)
-  async approve(
-    @Param('id') id: string,
-    @Body() body: ApproveSuggestionBody,
-  ) {
+  async approve(@Param('id') id: string, @Body() body: ApproveSuggestionBody) {
     const result = await this.executorService.approve({
       suggestionId: id,
       userId: body.userId,
@@ -201,10 +206,7 @@ export class SuggestionsController {
 
   @Post(':id/reject')
   @HttpCode(HttpStatus.OK)
-  async reject(
-    @Param('id') id: string,
-    @Body() body: RejectSuggestionBody,
-  ) {
+  async reject(@Param('id') id: string, @Body() body: RejectSuggestionBody) {
     await this.executorService.reject({
       suggestionId: id,
       userId: body.userId,
@@ -228,7 +230,10 @@ export class SuggestionsController {
     return { suggestion };
   }
 
-  private parseIntParam(value: string | undefined, name: string): number | undefined {
+  private parseIntParam(
+    value: string | undefined,
+    name: string,
+  ): number | undefined {
     if (!value) return undefined;
     const parsed = parseInt(value, 10);
     if (isNaN(parsed)) {

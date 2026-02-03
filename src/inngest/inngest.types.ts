@@ -97,7 +97,8 @@ export const INNGEST_EVENTS = {
   LINEAR_ISSUE_SYNCED: 'task-management/linear-issue.synced',
   EXTERNAL_WEBHOOK_RECEIVED: 'task-management/external-webhook.received',
   EXTERNAL_TASK_SYNC_REQUESTED: 'task-management/external-task-sync.requested',
-  SUGGESTION_GENERATION_REQUESTED: 'task-management/suggestion-generation.requested',
+  SUGGESTION_GENERATION_REQUESTED:
+    'task-management/suggestion-generation.requested',
   // Cross-service event (emitted by meeting-service)
   MEETING_PROCESSING_COMPLETED: 'meeting/processing.completed',
   // User notification events
@@ -106,4 +107,5 @@ export const INNGEST_EVENTS = {
   TASK_APPROVED: 'task-management/task.approved',
 } as const;
 
-export type InngestEventName = (typeof INNGEST_EVENTS)[keyof typeof INNGEST_EVENTS];
+export type InngestEventName =
+  (typeof INNGEST_EVENTS)[keyof typeof INNGEST_EVENTS];

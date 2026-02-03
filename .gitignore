@@ -6,10 +6,12 @@ bun.lock
 dist/
 build/
 
+
 # Environment
 .env
-.env.local
-.env.*.local
+.env.*
+!.env.example
+
 
 # IDE
 .idea/
@@ -30,3 +32,4 @@ coverage/
 
 # Drizzle
 drizzle/meta/
+

@@ -5,6 +5,7 @@ import { VercelAiService } from '../ai';
 import { DrizzleService } from '../database/drizzle.service';
 import { taskSuggestions } from '../database/schema';
 import { LinearApiService } from '../linear/linear-api.service';
+import { GatewayMemoryClient } from '../common';
 
 const DEFAULT_MODEL = 'fireworks/kimi-k2.5';
 
@@ -41,9 +42,11 @@ export class TriageService {
     private readonly drizzle: DrizzleService,
     private readonly linearApi: LinearApiService,
     private readonly configService: ConfigService,
+    private readonly gatewayMemory: GatewayMemoryClient,
   ) {
     this.gatewayUrl = this.configService.get<string>('API_GATEWAY_URL') ?? '';
-    this.serviceKey = this.configService.get<string>('INTERNAL_SERVICE_KEY') ?? '';
+    this.serviceKey =
+      this.configService.get<string>('INTERNAL_SERVICE_KEY') ?? '';
   }
 
   /**
@@ -69,10 +72,15 @@ export class TriageService {
       return this.ruleBasedTriage(suggestions);
     }
 
-    // Fetch context in parallel
-    const [sprintContext, decisionContext] = await Promise.all([
+    // Fetch context in parallel (including memory-enriched org priorities)
+    const [sprintContext, decisionContext, memoryContext] = await Promise.all([
       this.fetchSprintContext(organizationId),
       this.fetchDecisionContext(organizationId),
+      this.gatewayMemory.getMemory({
+        userId: suggestions[0]?.createdForUserId ?? '',
+        organizationId,
+        intentType: 'triage',
+      }),
     ]);
 
     try {
@@ -80,6 +88,7 @@ export class TriageService {
         suggestions,
         sprintContext,
         decisionContext,
+        memoryContext.systemPromptAddendum,
       );
 
       // Persist triage results
@@ -96,6 +105,7 @@ export class TriageService {
     suggestions: (typeof taskSuggestions.$inferSelect)[],
     sprintContext: SprintContext | null,
     decisionContext: DecisionContext[],
+    memoryAddendum?: string,
   ): Promise<TriageResult[]> {
     const systemPrompt = `You are a task triage assistant. Given a list of task suggestions with their context, rank each by urgency and impact into tiers.
 
@@ -124,6 +134,7 @@ Return a JSON array of objects with: suggestionId, tier, reason (1 sentence), sc
       suggestions,
       sprintContext,
       decisionContext,
+      memoryAddendum,
     );
 
     const response = await this.aiService.generateJson<TriageResult[]>(
@@ -160,6 +171,7 @@ Return a JSON array of objects with: suggestionId, tier, reason (1 sentence), sc
     suggestions: (typeof taskSuggestions.$inferSelect)[],
     sprintContext: SprintContext | null,
     decisionContext: DecisionContext[],
+    memoryAddendum?: string,
   ): string {
     let prompt = '## Suggestions to Triage\n\n';
 
@@ -196,6 +208,10 @@ Return a JSON array of objects with: suggestionId, tier, reason (1 sentence), sc
         prompt += `- [${d.status}] ${d.title}${d.hasLinkedTask ? ' (has task)' : ' (NO task — orphaned)'}\n`;
       }
       prompt += '\n';
+    }
+
+    if (memoryAddendum) {
+      prompt += `## Organizational Priority Context\n${memoryAddendum}\n\n`;
     }
 
     prompt += `Today: ${new Date().toISOString().split('T')[0]}\n`;

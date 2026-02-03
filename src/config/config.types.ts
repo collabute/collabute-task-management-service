@@ -1,4 +1,6 @@
+import { loadEnv } from './env';
 import { z } from 'zod';
+loadEnv();
 
 // URL validator that handles both URL strings and protocol-relative URLs
 const urlString = () =>

@@ -40,7 +40,8 @@ export const externalTasks = pgTable(
 
     dueDate: timestamp('due_date', { withTimezone: true }),
 
-    providerMetadata: jsonb('provider_metadata').$type<Record<string, unknown>>(),
+    providerMetadata:
+      jsonb('provider_metadata').$type<Record<string, unknown>>(),
 
     syncDirection: text('sync_direction')
       .$type<'inbound' | 'outbound' | 'bidirectional'>()
@@ -54,7 +55,9 @@ export const externalTasks = pgTable(
     externalCreatedAt: timestamp('external_created_at', { withTimezone: true }),
     externalUpdatedAt: timestamp('external_updated_at', { withTimezone: true }),
 
-    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    createdAt: timestamp('created_at', { withTimezone: true })
+      .notNull()
+      .defaultNow(),
     updatedAt: timestamp('updated_at', { withTimezone: true })
       .notNull()
       .defaultNow()
@@ -68,11 +71,17 @@ export const externalTasks = pgTable(
       table.externalId,
     ),
     orgIdIdx: index('external_tasks_org_id_idx').on(table.organizationId),
-    connectionIdIdx: index('external_tasks_connection_id_idx').on(table.connectionId),
+    connectionIdIdx: index('external_tasks_connection_id_idx').on(
+      table.connectionId,
+    ),
     statusIdx: index('external_tasks_status_idx').on(table.status),
     assigneeIdx: index('external_tasks_assignee_idx').on(table.assigneeUserId),
-    internalTaskIdx: index('external_tasks_internal_task_idx').on(table.internalTaskId),
-    externalKeyIdx: index('external_tasks_external_key_idx').on(table.externalKey),
+    internalTaskIdx: index('external_tasks_internal_task_idx').on(
+      table.internalTaskId,
+    ),
+    externalKeyIdx: index('external_tasks_external_key_idx').on(
+      table.externalKey,
+    ),
   }),
 );
 

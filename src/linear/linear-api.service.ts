@@ -2,7 +2,19 @@ import { BadRequestException, Injectable, Logger } from '@nestjs/common';
 import { eq } from 'drizzle-orm';
 import { TokenEncryptionService } from '../common';
 import { DrizzleService, linearTeams, linearWorkspaces } from '../database';
-import { LinearGraphQLResponseSchema, type CreateLinearIssueInput, type IssueCreateMutationResponse, type IssueUpdateMutationResponse, type LinearGraphQLResponse, type LinearIssue, type LinearTeam, type LinearUser, type TeamMembersQueryResponse, type TeamsQueryResponse, type ViewerQueryResponse } from './linear.types';
+import {
+  LinearGraphQLResponseSchema,
+  type CreateLinearIssueInput,
+  type IssueCreateMutationResponse,
+  type IssueUpdateMutationResponse,
+  type LinearGraphQLResponse,
+  type LinearIssue,
+  type LinearTeam,
+  type LinearUser,
+  type TeamMembersQueryResponse,
+  type TeamsQueryResponse,
+  type ViewerQueryResponse,
+} from './linear.types';
 
 interface CachedClient {
   accessToken: string;
@@ -27,15 +39,26 @@ export class LinearApiService {
     const cached = this.clients.get(organizationId);
     if (cached && this.isTokenValid(cached.tokenExpiresAt)) return cached;
 
-    const [workspace] = await this.drizzle.db.select().from(linearWorkspaces).where(eq(linearWorkspaces.organizationId, organizationId)).limit(1);
-    if (!workspace) throw new BadRequestException('No Linear workspace connected');
+    const [workspace] = await this.drizzle.db
+      .select()
+      .from(linearWorkspaces)
+      .where(eq(linearWorkspaces.organizationId, organizationId))
+      .limit(1);
+    if (!workspace)
+      throw new BadRequestException('No Linear workspace connected');
     if (!this.isTokenValid(workspace.tokenExpiresAt)) {
       this.logger.warn(`Linear token expired for org ${organizationId}`);
-      throw new BadRequestException('Linear access token expired. Please reconnect your Linear workspace.');
+      throw new BadRequestException(
+        'Linear access token expired. Please reconnect your Linear workspace.',
+      );
     }
 
     const decryptedToken = this.tokenEncryption.decrypt(workspace.accessToken);
-    const client: CachedClient = { accessToken: decryptedToken, workspaceId: workspace.id, tokenExpiresAt: workspace.tokenExpiresAt };
+    const client: CachedClient = {
+      accessToken: decryptedToken,
+      workspaceId: workspace.id,
+      tokenExpiresAt: workspace.tokenExpiresAt,
+    };
     this.clients.set(organizationId, client);
     return client;
   }
@@ -45,18 +68,27 @@ export class LinearApiService {
     return expiresAt.getTime() > Date.now() + TOKEN_EXPIRY_BUFFER_MS;
   }
 
-  private async executeQuery<T>(organizationId: string, query: string, variables?: Record<string, unknown>): Promise<T> {
+  private async executeQuery<T>(
+    organizationId: string,
+    query: string,
+    variables?: Record<string, unknown>,
+  ): Promise<T> {
     const client = await this.getClientForOrg(organizationId);
     const response = await fetch(this.apiUrl, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${client.accessToken}` },
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${client.accessToken}`,
+      },
       body: JSON.stringify({ query, variables }),
     });
 
     if (!response.ok) {
       if (response.status === 401) {
         this.clearCache(organizationId);
-        throw new BadRequestException('Linear access token is invalid. Please reconnect your Linear workspace.');
+        throw new BadRequestException(
+          'Linear access token is invalid. Please reconnect your Linear workspace.',
+        );
       }
       throw new BadRequestException('Linear API request failed');
     }
@@ -66,24 +98,39 @@ export class LinearApiService {
     const data = validated as LinearGraphQLResponse<T>;
 
     if (data.errors?.length) {
-      const isAuthError = data.errors.some((e) => e.message.toLowerCase().includes('unauthorized') || e.message.toLowerCase().includes('authentication'));
+      const isAuthError = data.errors.some(
+        (e) =>
+          e.message.toLowerCase().includes('unauthorized') ||
+          e.message.toLowerCase().includes('authentication'),
+      );
       if (isAuthError) {
         this.clearCache(organizationId);
-        throw new BadRequestException('Linear access token is invalid. Please reconnect your Linear workspace.');
+        throw new BadRequestException(
+          'Linear access token is invalid. Please reconnect your Linear workspace.',
+        );
       }
-      throw new BadRequestException(`Linear API error: ${data.errors.map((e) => e.message).join(', ')}`);
+      throw new BadRequestException(
+        `Linear API error: ${data.errors.map((e) => e.message).join(', ')}`,
+      );
     }
 
-    if (!data.data) throw new BadRequestException('No data returned from Linear API');
+    if (!data.data)
+      throw new BadRequestException('No data returned from Linear API');
     return data.data;
   }
 
   async getViewer(organizationId: string): Promise<ViewerQueryResponse> {
-    return this.executeQuery<ViewerQueryResponse>(organizationId, `query { viewer { id name email organization { id name urlKey } } }`);
+    return this.executeQuery<ViewerQueryResponse>(
+      organizationId,
+      `query { viewer { id name email organization { id name urlKey } } }`,
+    );
   }
 
   async listTeams(organizationId: string): Promise<LinearTeam[]> {
-    const data = await this.executeQuery<TeamsQueryResponse>(organizationId, `query { teams { nodes { id name key } } }`);
+    const data = await this.executeQuery<TeamsQueryResponse>(
+      organizationId,
+      `query { teams { nodes { id name key } } }`,
+    );
     return data.teams.nodes;
   }
 
@@ -92,37 +139,97 @@ export class LinearApiService {
     const teams = await this.listTeams(organizationId);
 
     for (const team of teams) {
-      const [existing] = await this.drizzle.db.select().from(linearTeams).where(eq(linearTeams.linearTeamId, team.id)).limit(1);
+      const [existing] = await this.drizzle.db
+        .select()
+        .from(linearTeams)
+        .where(eq(linearTeams.linearTeamId, team.id))
+        .limit(1);
       if (existing) {
-        await this.drizzle.db.update(linearTeams).set({ linearTeamName: team.name, linearTeamKey: team.key }).where(eq(linearTeams.id, existing.id));
+        await this.drizzle.db
+          .update(linearTeams)
+          .set({ linearTeamName: team.name, linearTeamKey: team.key })
+          .where(eq(linearTeams.id, existing.id));
       } else {
-        await this.drizzle.db.insert(linearTeams).values({ linearTeamId: team.id, linearTeamName: team.name, linearTeamKey: team.key, workspaceId: client.workspaceId });
+        await this.drizzle.db.insert(linearTeams).values({
+          linearTeamId: team.id,
+          linearTeamName: team.name,
+          linearTeamKey: team.key,
+          workspaceId: client.workspaceId,
+        });
       }
     }
-    this.logger.log(`Synced ${teams.length} Linear teams for org ${organizationId}`);
+    this.logger.log(
+      `Synced ${teams.length} Linear teams for org ${organizationId}`,
+    );
     return teams;
   }
 
-  async listTeamMembers(organizationId: string, teamId: string): Promise<LinearUser[]> {
-    const data = await this.executeQuery<TeamMembersQueryResponse>(organizationId, `query($teamId: String!) { team(id: $teamId) { members { nodes { id name email displayName avatarUrl active } } } }`, { teamId });
+  async listTeamMembers(
+    organizationId: string,
+    teamId: string,
+  ): Promise<LinearUser[]> {
+    const data = await this.executeQuery<TeamMembersQueryResponse>(
+      organizationId,
+      `query($teamId: String!) { team(id: $teamId) { members { nodes { id name email displayName avatarUrl active } } } }`,
+      { teamId },
+    );
     return data.team.members.nodes;
   }
 
-  async createIssue(organizationId: string, input: CreateLinearIssueInput & { teamId: string }): Promise<LinearIssue> {
+  async createIssue(
+    organizationId: string,
+    input: CreateLinearIssueInput & { teamId: string },
+  ): Promise<LinearIssue> {
     const mutation = `mutation($input: IssueCreateInput!) { issueCreate(input: $input) { success issue { id identifier title description url priority state { id name } assignee { id name email } createdAt } } }`;
-    const variables = { input: { teamId: input.teamId, title: input.title, ...(input.description && { description: input.description }), ...(input.assigneeId && { assigneeId: input.assigneeId }), ...(input.priority !== undefined && { priority: input.priority }), ...(input.dueDate && { dueDate: input.dueDate }) } };
-    const data = await this.executeQuery<IssueCreateMutationResponse>(organizationId, mutation, variables);
-    if (!data.issueCreate.success || !data.issueCreate.issue) throw new BadRequestException('Failed to create Linear issue');
-    this.logger.log(`Created Linear issue ${data.issueCreate.issue.identifier} for org ${organizationId}`);
+    const variables = {
+      input: {
+        teamId: input.teamId,
+        title: input.title,
+        ...(input.description && { description: input.description }),
+        ...(input.assigneeId && { assigneeId: input.assigneeId }),
+        ...(input.priority !== undefined && { priority: input.priority }),
+        ...(input.dueDate && { dueDate: input.dueDate }),
+      },
+    };
+    const data = await this.executeQuery<IssueCreateMutationResponse>(
+      organizationId,
+      mutation,
+      variables,
+    );
+    if (!data.issueCreate.success || !data.issueCreate.issue)
+      throw new BadRequestException('Failed to create Linear issue');
+    this.logger.log(
+      `Created Linear issue ${data.issueCreate.issue.identifier} for org ${organizationId}`,
+    );
     return data.issueCreate.issue;
   }
 
-  async updateIssue(organizationId: string, issueId: string, input: Partial<CreateLinearIssueInput>): Promise<LinearIssue> {
+  async updateIssue(
+    organizationId: string,
+    issueId: string,
+    input: Partial<CreateLinearIssueInput>,
+  ): Promise<LinearIssue> {
     const mutation = `mutation($id: String!, $input: IssueUpdateInput!) { issueUpdate(id: $id, input: $input) { success issue { id identifier title description url priority state { id name } assignee { id name email } createdAt } } }`;
-    const variables = { id: issueId, input: { ...(input.title && { title: input.title }), ...(input.description && { description: input.description }), ...(input.assigneeId && { assigneeId: input.assigneeId }), ...(input.priority !== undefined && { priority: input.priority }), ...(input.dueDate && { dueDate: input.dueDate }) } };
-    const data = await this.executeQuery<IssueUpdateMutationResponse>(organizationId, mutation, variables);
-    if (!data.issueUpdate.success || !data.issueUpdate.issue) throw new BadRequestException('Failed to update Linear issue');
-    this.logger.log(`Updated Linear issue ${data.issueUpdate.issue.identifier} for org ${organizationId}`);
+    const variables = {
+      id: issueId,
+      input: {
+        ...(input.title && { title: input.title }),
+        ...(input.description && { description: input.description }),
+        ...(input.assigneeId && { assigneeId: input.assigneeId }),
+        ...(input.priority !== undefined && { priority: input.priority }),
+        ...(input.dueDate && { dueDate: input.dueDate }),
+      },
+    };
+    const data = await this.executeQuery<IssueUpdateMutationResponse>(
+      organizationId,
+      mutation,
+      variables,
+    );
+    if (!data.issueUpdate.success || !data.issueUpdate.issue)
+      throw new BadRequestException('Failed to update Linear issue');
+    this.logger.log(
+      `Updated Linear issue ${data.issueUpdate.issue.identifier} for org ${organizationId}`,
+    );
     return data.issueUpdate.issue;
   }
 
@@ -193,9 +300,16 @@ export class LinearApiService {
     }
   }
 
-  async getIssue(organizationId: string, issueId: string): Promise<LinearIssue | null> {
+  async getIssue(
+    organizationId: string,
+    issueId: string,
+  ): Promise<LinearIssue | null> {
     try {
-      const data = await this.executeQuery<{ issue: LinearIssue }>(organizationId, `query($id: String!) { issue(id: $id) { id identifier title description url priority state { id name } assignee { id name email } createdAt } }`, { id: issueId });
+      const data = await this.executeQuery<{ issue: LinearIssue }>(
+        organizationId,
+        `query($id: String!) { issue(id: $id) { id identifier title description url priority state { id name } assignee { id name email } createdAt } }`,
+        { id: issueId },
+      );
       return data.issue;
     } catch {
       return null;

@@ -15,10 +15,18 @@ import { z } from 'zod';
 import { CurrentUser, InternalAuthGuard, type RequestUser } from '../common';
 import { ZodValidationPipe } from '../common/pipes';
 import { ExternalTasksService } from './external-tasks.service';
-import type { TaskProviderType, NormalizedTaskStatus } from '../providers/types';
+import type {
+  TaskProviderType,
+  NormalizedTaskStatus,
+} from '../providers/types';
 
 const VALID_TASK_STATUSES: NormalizedTaskStatus[] = [
-  'BACKLOG', 'TODO', 'IN_PROGRESS', 'IN_REVIEW', 'DONE', 'CANCELLED',
+  'BACKLOG',
+  'TODO',
+  'IN_PROGRESS',
+  'IN_REVIEW',
+  'DONE',
+  'CANCELLED',
 ];
 
 const SyncRequestSchema = z.object({
@@ -40,7 +48,9 @@ const CreateTaskSchema = z.object({
 const UpdateTaskSchema = z.object({
   title: z.string().min(1).optional(),
   description: z.string().optional(),
-  status: z.enum(['BACKLOG', 'TODO', 'IN_PROGRESS', 'IN_REVIEW', 'DONE', 'CANCELLED']).optional(),
+  status: z
+    .enum(['BACKLOG', 'TODO', 'IN_PROGRESS', 'IN_REVIEW', 'DONE', 'CANCELLED'])
+    .optional(),
   priority: z.enum(['NONE', 'LOW', 'MEDIUM', 'HIGH', 'URGENT']).optional(),
   assigneeExternalId: z.string().nullable().optional(),
   dueDate: z.string().datetime().nullable().optional(),
@@ -63,7 +73,9 @@ export class ExternalTasksController {
     if (status) {
       const upper = status.toUpperCase();
       if (!VALID_TASK_STATUSES.includes(upper as NormalizedTaskStatus)) {
-        throw new BadRequestException(`Invalid status. Must be one of: ${VALID_TASK_STATUSES.join(', ')}`);
+        throw new BadRequestException(
+          `Invalid status. Must be one of: ${VALID_TASK_STATUSES.join(', ')}`,
+        );
       }
       normalizedStatus = upper as NormalizedTaskStatus;
     }
@@ -71,12 +83,15 @@ export class ExternalTasksController {
     const parsedLimit = this.parseIntParam(limit, 'limit');
     const parsedOffset = this.parseIntParam(offset, 'offset');
 
-    const result = await this.externalTasksService.listTasks(user.organizationId, {
-      providerType,
-      status: normalizedStatus,
-      limit: parsedLimit,
-      offset: parsedOffset,
-    });
+    const result = await this.externalTasksService.listTasks(
+      user.organizationId,
+      {
+        providerType,
+        status: normalizedStatus,
+        limit: parsedLimit,
+        offset: parsedOffset,
+      },
+    );
 
     return {
       tasks: result.tasks,
@@ -89,7 +104,10 @@ export class ExternalTasksController {
     @CurrentUser() user: RequestUser,
     @Query('providerType') providerType?: TaskProviderType,
   ) {
-    return this.externalTasksService.getTaskStats(user.organizationId, providerType);
+    return this.externalTasksService.getTaskStats(
+      user.organizationId,
+      providerType,
+    );
   }
 
   @Get('my-tasks')
@@ -125,20 +143,27 @@ export class ExternalTasksController {
     @Query('hoursAgo') hoursAgo?: string,
     @Query('limit') limit?: string,
   ) {
-    const tasks = await this.externalTasksService.getRecentActivity(user.organizationId, {
-      providerType,
-      hoursAgo: this.parseIntParam(hoursAgo, 'hoursAgo'),
-      limit: this.parseIntParam(limit, 'limit'),
-    });
+    const tasks = await this.externalTasksService.getRecentActivity(
+      user.organizationId,
+      {
+        providerType,
+        hoursAgo: this.parseIntParam(hoursAgo, 'hoursAgo'),
+        limit: this.parseIntParam(limit, 'limit'),
+      },
+    );
     return { tasks };
   }
 
   @Get('team-members')
   async getTeamMembers(
     @CurrentUser() user: RequestUser,
-    @Query('providerType') providerType: TaskProviderType = 'LINEAR' as TaskProviderType,
+    @Query('providerType')
+    providerType: TaskProviderType = 'LINEAR' as TaskProviderType,
   ) {
-    const members = await this.externalTasksService.getTeamMembers(user.organizationId, providerType);
+    const members = await this.externalTasksService.getTeamMembers(
+      user.organizationId,
+      providerType,
+    );
     return { members };
   }
 
@@ -210,13 +235,21 @@ export class ExternalTasksController {
       status: body.status as NormalizedTaskStatus | undefined,
       priority: body.priority,
       assigneeExternalId: body.assigneeExternalId ?? undefined,
-      dueDate: body.dueDate === null ? null : body.dueDate ? new Date(body.dueDate) : undefined,
+      dueDate:
+        body.dueDate === null
+          ? null
+          : body.dueDate
+            ? new Date(body.dueDate)
+            : undefined,
     });
 
     return { task };
   }
 
-  private parseIntParam(value: string | undefined, name: string): number | undefined {
+  private parseIntParam(
+    value: string | undefined,
+    name: string,
+  ): number | undefined {
     if (!value) return undefined;
     const parsed = parseInt(value, 10);
     if (isNaN(parsed)) {

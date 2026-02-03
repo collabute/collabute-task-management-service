@@ -59,7 +59,10 @@ export class NotificationGeneratorService {
       );
       return content;
     } catch (error) {
-      this.logger.warn('Failed to generate AI notification, using fallback', error);
+      this.logger.warn(
+        'Failed to generate AI notification, using fallback',
+        error,
+      );
       return this.fallbackSuggestionNotification(input);
     }
   }
@@ -81,7 +84,10 @@ export class NotificationGeneratorService {
       );
       return content;
     } catch (error) {
-      this.logger.warn('Failed to generate AI notification, using fallback', error);
+      this.logger.warn(
+        'Failed to generate AI notification, using fallback',
+        error,
+      );
       return this.fallbackMeetingCompletedNotification(input);
     }
   }
@@ -103,7 +109,10 @@ export class NotificationGeneratorService {
       );
       return content;
     } catch (error) {
-      this.logger.warn('Failed to generate AI notification, using fallback', error);
+      this.logger.warn(
+        'Failed to generate AI notification, using fallback',
+        error,
+      );
       return this.fallbackTaskUpdateNotification(input);
     }
   }
@@ -218,7 +227,8 @@ Write a brief notification about this task action.`;
     input: GenerateNotificationInput,
   ): NotificationContent {
     const count = input.suggestions.length;
-    const firstTask = input.suggestions[0]?.suggestedTitle || input.suggestions[0]?.title;
+    const firstTask =
+      input.suggestions[0]?.suggestedTitle || input.suggestions[0]?.title;
 
     return {
       title: `${count} task${count > 1 ? 's' : ''} from ${this.truncate(input.meetingTitle, 25)}`,
