@@ -1,13 +1,23 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { eq, inArray } from 'drizzle-orm';
+import { generateText, Output } from 'ai';
+import { z } from 'zod';
 import { VercelAiService } from '../ai';
 import { DrizzleService } from '../database/drizzle.service';
 import { taskSuggestions } from '../database/schema';
 import { LinearApiService } from '../linear/linear-api.service';
 import { GatewayMemoryClient } from '../common';
 
-const DEFAULT_MODEL = 'fireworks/kimi-k2.5';
+const DEFAULT_MODEL = 'vertex/gemini-3-flash';
+
+// Zod schema for structured output
+const TriageResultSchema = z.object({
+  suggestionId: z.string(),
+  tier: z.enum(['critical', 'should-do', 'nice-to-have']),
+  reason: z.string(),
+  score: z.number().min(0).max(1),
+});
 
 export type TriageTier = 'critical' | 'should-do' | 'nice-to-have';
 
@@ -137,34 +147,34 @@ Return a JSON array of objects with: suggestionId, tier, reason (1 sentence), sc
       memoryAddendum,
     );
 
-    const response = await this.aiService.generateJson<TriageResult[]>(
-      {
-        model: DEFAULT_MODEL,
-        messages: [
-          { role: 'system', content: systemPrompt },
-          { role: 'user', content: userPrompt },
-        ],
-        temperature: 0.2,
-      },
-      (text) => {
-        const parsed = JSON.parse(text);
-        return Array.isArray(parsed) ? parsed : parsed.results || [];
-      },
-    );
+    const gateway = this.aiService.getGateway();
+    if (!gateway) {
+      return this.ruleBasedTriage(suggestions);
+    }
 
-    // Validate and normalize results
-    return response
-      .filter(
-        (r) =>
-          r.suggestionId &&
-          ['critical', 'should-do', 'nice-to-have'].includes(r.tier),
-      )
-      .map((r) => ({
-        suggestionId: r.suggestionId,
-        tier: r.tier as TriageTier,
-        reason: r.reason || 'No reason provided',
-        score: Math.max(0, Math.min(1, r.score ?? 0.5)),
-      }));
+    const { output } = await generateText({
+      model: gateway.languageModel(DEFAULT_MODEL),
+      messages: [
+        { role: 'system', content: systemPrompt },
+        { role: 'user', content: userPrompt },
+      ],
+      output: Output.array({ element: TriageResultSchema }),
+      temperature: 0.2,
+    });
+
+    if (!output) {
+      return this.ruleBasedTriage(suggestions);
+    }
+
+    const response = output as unknown as TriageResult[];
+
+    // Normalize results
+    return response.map((r: TriageResult) => ({
+      suggestionId: r.suggestionId,
+      tier: r.tier,
+      reason: r.reason || 'No reason provided',
+      score: Math.max(0, Math.min(1, r.score ?? 0.5)),
+    }));
   }
 
   private buildTriagePrompt(

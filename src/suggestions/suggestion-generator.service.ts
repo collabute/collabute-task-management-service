@@ -1,5 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { eq } from 'drizzle-orm';
+import { generateText, Output } from 'ai';
+import { z } from 'zod';
 import { VercelAiService, LangfuseService } from '../ai';
 import { DrizzleService } from '../database/drizzle.service';
 import {
@@ -23,7 +25,51 @@ import { ExternalTasksService } from '../external-tasks/external-tasks.service';
 import { ContextPublisherService } from '../context-graph/context-publisher.service';
 import { GatewayMemoryClient } from '../common';
 
-const DEFAULT_MODEL = 'fireworks/kimi-k2.5';
+const DEFAULT_MODEL = 'vertex/gemini-3-flash';
+
+// Zod schema for structured output
+const EnhancedAISuggestionSchema = z.object({
+  type: z.enum(['CREATE_TASK', 'UPDATE_TASK', 'LINK_TASKS']),
+  title: z.string(),
+  description: z.string().optional(),
+  suggestedTitle: z.string().optional(),
+  suggestedDescription: z.string().optional(),
+  suggestedPriority: z.enum(['NONE', 'LOW', 'MEDIUM', 'HIGH', 'URGENT']).optional(),
+  suggestedDueDate: z.string().optional(),
+  confidence: z.number().min(0).max(1),
+  reasoning: z.string().optional(),
+  confidenceFactors: z
+    .object({
+      explicitAssignment: z.number().min(0).max(1),
+      agreementSignals: z.number().min(0).max(1),
+      negationSignals: z.number().min(0).max(1),
+      actionLanguageStrength: z.number().min(0).max(1),
+      specificity: z.number().min(0).max(1),
+    })
+    .optional(),
+  suggestedAssigneeName: z.string().optional(),
+  rawDueDateExpression: z.string().optional(),
+  duplicateIndicator: z
+    .object({
+      type: z.enum(['exact', 'similar', 'related']),
+      existingTaskId: z.string(),
+      similarity: z.number().min(0).max(1),
+      recommendation: z.enum(['skip', 'update', 'link']),
+    })
+    .optional(),
+  relatedIssueKeys: z.array(z.string()).optional(),
+  inferredLabels: z
+    .array(
+      z.object({
+        name: z.string(),
+        confidence: z.number().min(0).max(1),
+        source: z.enum(['transcript', 'context', 'pattern']),
+      }),
+    )
+    .optional(),
+  speakerAttribution: z.string().optional(),
+  timestampContext: z.number().optional(),
+});
 const SUGGESTION_EXPIRY_HOURS = 72;
 
 interface SuggestionGraphContext {
@@ -422,6 +468,11 @@ export class SuggestionGeneratorService {
     graphContext: SuggestionGraphContext | null,
     memoryAddendum?: string,
   ): Promise<EnhancedAISuggestion[]> {
+    const gateway = this.aiService.getGateway();
+    if (!gateway) {
+      throw new Error('AI gateway not available');
+    }
+
     const systemPrompt = this.buildSystemPrompt();
     const userPrompt = this.buildUserPrompt(
       input,
@@ -429,23 +480,24 @@ export class SuggestionGeneratorService {
       memoryAddendum,
     );
 
-    const response = await this.aiService.generateJson<EnhancedAISuggestion[]>(
-      {
-        model: DEFAULT_MODEL,
-        messages: [
-          { role: 'system', content: systemPrompt },
-          { role: 'user', content: userPrompt },
-        ],
-        temperature: 0.3,
-      },
-      (text) => {
-        const parsed = JSON.parse(text);
-        return Array.isArray(parsed) ? parsed : parsed.suggestions || [];
-      },
-    );
+    const { output } = await generateText({
+      model: gateway.languageModel(DEFAULT_MODEL),
+      messages: [
+        { role: 'system', content: systemPrompt },
+        { role: 'user', content: userPrompt },
+      ],
+      output: Output.array({ element: EnhancedAISuggestionSchema }),
+      temperature: 0.3,
+    });
+
+    if (!output) {
+      return [];
+    }
+
+    const response = output as unknown as EnhancedAISuggestion[];
 
     // Filter by calculated confidence (from factors or raw)
-    return response.filter((s) => {
+    return response.filter((s: EnhancedAISuggestion) => {
       const effectiveConfidence = s.confidenceFactors
         ? this.calculateConfidenceFromFactors(s.confidenceFactors)
         : s.confidence;
@@ -488,6 +540,14 @@ Your job is to:
 4. Assign appropriate priority based on urgency mentioned
 5. Extract due dates and assignees when mentioned
 6. Detect potential duplicates with existing tasks
+7. Link tasks to product feedback and insights when relevant
+
+## Product Context Awareness
+When extracting tasks, consider:
+- If a task relates to user feedback or pain points mentioned in meetings
+- If a task addresses a feature request from product insights
+- If a task connects to build recommendations
+- Link tasks to supporting feedback IDs when available
 
 ## Output Format
 Return a JSON array of suggestions. Each suggestion should have:
@@ -513,6 +573,8 @@ Provide a confidenceFactors object with scores from 0.0 to 1.0 for each:
 - suggestedPriority: (optional) "NONE" | "LOW" | "MEDIUM" | "HIGH" | "URGENT"
 - suggestedAssigneeName: (optional) Name extracted from transcript like "John" or "Sarah"
 - rawDueDateExpression: (optional) Exact expression like "by Friday", "next week", "end of sprint"
+- relatedFeedbackIds: (optional) Array of feedback item IDs if this task addresses user feedback
+- relatedInsightIds: (optional) Array of product insight IDs if this task addresses a pain point or feature request
 
 ### For UPDATE operations
 - targetExternalTaskId: ID of the task to update from the existing tasks list
@@ -548,6 +610,7 @@ If a suggestion might duplicate an existing task:
 - Prefer updating existing tasks over creating new ones when appropriate
 - Extract assignee names exactly as spoken (we'll resolve to IDs later)
 - Extract date expressions exactly as spoken (we'll resolve to dates later)
+- Link to product feedback when the task addresses user needs mentioned in feedback
 
 Return an empty array [] if no actionable items found.`;
   }

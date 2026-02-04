@@ -80,8 +80,13 @@ interface TaskProvider {
   getTask(id: string): Promise<NormalizedTask | null>;
 
   // Bulk operations
-  listTasks(options: ListTasksOptions): Promise<PaginatedResult<NormalizedTask>>;
-  searchTasks(query: string, options?: SearchOptions): Promise<NormalizedTask[]>;
+  listTasks(
+    options: ListTasksOptions,
+  ): Promise<PaginatedResult<NormalizedTask>>;
+  searchTasks(
+    query: string,
+    options?: SearchOptions,
+  ): Promise<NormalizedTask[]>;
   getTasksSince(since: Date, projectId?: string): Promise<NormalizedTask[]>;
 
   // Users & Projects
@@ -96,7 +101,9 @@ interface TaskProvider {
   mapStatusToProvider(status: NormalizedTaskStatus): string;
   mapStatusFromProvider(providerStatus: string): NormalizedTaskStatus;
   mapPriorityToProvider(priority: NormalizedTaskPriority): number | string;
-  mapPriorityFromProvider(providerPriority: number | string): NormalizedTaskPriority;
+  mapPriorityFromProvider(
+    providerPriority: number | string,
+  ): NormalizedTaskPriority;
 }
 ```
 
@@ -172,11 +179,13 @@ return mergeFields(local, external, {
 ### AI Prompt Strategy
 
 The AI analyzes:
+
 1. Meeting transcript summary
 2. Pre-extracted action items
 3. Existing tasks (to avoid duplicates)
 
 Returns suggestions with:
+
 - Type (CREATE_TASK, UPDATE_TASK, etc.)
 - Confidence score (0.0 - 1.0)
 - Source context (transcript excerpt)
@@ -276,17 +285,17 @@ Body: { action: string, type: string, data: {...} }
 
 ### Emitted Events
 
-| Event | Payload | Trigger |
-|-------|---------|---------|
-| `task-management/linear-issue.synced` | taskId, linearIssueId, status | After task sync |
-| `task-management/external-webhook.received` | providerType, payload | Webhook received |
-| `task-management/external-task-sync.requested` | orgId, providerType | Manual sync |
-| `task-management/suggestion-generation.requested` | meetingId, context | Generate suggestions |
+| Event                                             | Payload                       | Trigger              |
+| ------------------------------------------------- | ----------------------------- | -------------------- |
+| `task-management/linear-issue.synced`             | taskId, linearIssueId, status | After task sync      |
+| `task-management/external-webhook.received`       | providerType, payload         | Webhook received     |
+| `task-management/external-task-sync.requested`    | orgId, providerType           | Manual sync          |
+| `task-management/suggestion-generation.requested` | meetingId, context            | Generate suggestions |
 
 ### Listened Events
 
-| Event | Action |
-|-------|--------|
+| Event                          | Action                        |
+| ------------------------------ | ----------------------------- |
 | `meeting/processing.completed` | Trigger suggestion generation |
 
 ## Environment Variables

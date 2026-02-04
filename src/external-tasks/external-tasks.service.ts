@@ -16,6 +16,7 @@ import type {
   ProviderConnectionConfig,
   ListTasksOptions,
   NormalizedTaskStatus,
+  NormalizedTaskPriority,
 } from '../providers/types';
 
 export interface SyncResult {
@@ -257,7 +258,7 @@ export class ExternalTasksService {
     input: {
       title: string;
       description?: string;
-      priority?: string;
+      priority?: NormalizedTaskPriority;
       assigneeExternalId?: string;
       dueDate?: Date;
       projectId?: string;
@@ -288,7 +289,7 @@ export class ExternalTasksService {
     const created = await provider.createTask({
       title: input.title,
       description: input.description,
-      priority: input.priority as any,
+      priority: input.priority,
       assigneeExternalId: input.assigneeExternalId,
       dueDate: input.dueDate,
       projectId,
@@ -330,7 +331,7 @@ export class ExternalTasksService {
       title?: string;
       description?: string;
       status?: NormalizedTaskStatus;
-      priority?: string;
+      priority?: NormalizedTaskPriority;
       assigneeExternalId?: string;
       dueDate?: Date | null;
     },
@@ -366,7 +367,7 @@ export class ExternalTasksService {
       title: updates.title,
       description: updates.description,
       status: updates.status,
-      priority: updates.priority as any,
+      priority: updates.priority,
       assigneeExternalId: updates.assigneeExternalId,
       dueDate: updates.dueDate,
     });
