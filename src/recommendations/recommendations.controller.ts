@@ -11,11 +11,16 @@ interface CreateTaskFromRecommendationDto {
 @Controller('internal/recommendations')
 @UseGuards(InternalServiceGuard)
 export class RecommendationsController {
-  constructor(private readonly recommendationTaskService: RecommendationTaskService) {}
+  constructor(
+    private readonly recommendationTaskService: RecommendationTaskService,
+  ) {}
 
   @Post('create-task')
-  async createTaskFromRecommendation(@Body() dto: CreateTaskFromRecommendationDto) {
-    const suggestionId = await this.recommendationTaskService.createTaskFromRecommendation(dto);
+  async createTaskFromRecommendation(
+    @Body() dto: CreateTaskFromRecommendationDto,
+  ) {
+    const suggestionId =
+      await this.recommendationTaskService.createTaskFromRecommendation(dto);
     return { success: true, suggestionId };
   }
 }

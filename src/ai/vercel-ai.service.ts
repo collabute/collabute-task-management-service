@@ -72,9 +72,7 @@ export class VercelAiService {
       throw new Error('AI Gateway not configured');
     }
 
-    this.logger.debug(
-      `Generating structured output: model=${request.model}`,
-    );
+    this.logger.debug(`Generating structured output: model=${request.model}`);
 
     const model = this.gateway.languageModel(request.model);
 

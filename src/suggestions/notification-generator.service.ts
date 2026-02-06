@@ -4,7 +4,7 @@ import { z } from 'zod';
 import { VercelAiService, LangfuseService } from '../ai';
 import type { SuggestionWithDetails } from './suggestion.types';
 
-const DEFAULT_MODEL = 'vertex/gemini-3-flash';
+const DEFAULT_MODEL = 'anthropic/claude-haiku-4.5';
 
 // Zod schema for structured output
 const NotificationContentSchema = z.object({
