@@ -1,5 +1,5 @@
 import { Injectable, Logger } from '@nestjs/common';
-import { eq, and, gte, sql, desc } from 'drizzle-orm';
+import { eq, and, gte, desc } from 'drizzle-orm';
 import { DrizzleService } from '../database/drizzle.service';
 import {
   suggestionFeedback,

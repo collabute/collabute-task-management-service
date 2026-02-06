@@ -15,7 +15,6 @@ import type {
   ConfidenceFactors,
   InferredLabel,
   DuplicateIndicator,
-  LinearTeamMember,
   ExistingTaskContext,
 } from './suggestion.types';
 import { AssigneeResolverService } from './assignee-resolver.service';
@@ -25,7 +24,7 @@ import { ExternalTasksService } from '../external-tasks/external-tasks.service';
 import { ContextPublisherService } from '../context-graph/context-publisher.service';
 import { GatewayMemoryClient } from '../common';
 
-const DEFAULT_MODEL = 'vertex/gemini-3-flash';
+const DEFAULT_MODEL = 'anthropic/claude-haiku-4.5';
 
 // Zod schema for structured output
 const EnhancedAISuggestionSchema = z.object({
@@ -34,7 +33,9 @@ const EnhancedAISuggestionSchema = z.object({
   description: z.string().optional(),
   suggestedTitle: z.string().optional(),
   suggestedDescription: z.string().optional(),
-  suggestedPriority: z.enum(['NONE', 'LOW', 'MEDIUM', 'HIGH', 'URGENT']).optional(),
+  suggestedPriority: z
+    .enum(['NONE', 'LOW', 'MEDIUM', 'HIGH', 'URGENT'])
+    .optional(),
   suggestedDueDate: z.string().optional(),
   confidence: z.number().min(0).max(1),
   reasoning: z.string().optional(),

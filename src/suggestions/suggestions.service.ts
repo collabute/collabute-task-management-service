@@ -1,7 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { eq, and, desc, sql } from 'drizzle-orm';
 import { DrizzleService } from '../database/drizzle.service';
-import { taskSuggestions, type SuggestionStatus } from '../database/schema';
+import { taskSuggestions } from '../database/schema';
 import type {
   ListSuggestionsInput,
   SuggestionWithDetails,
