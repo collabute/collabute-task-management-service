@@ -97,7 +97,7 @@ export class LinearInternalController {
     if (!validated.success) {
       return {
         success: false,
-        error: validated.error.errors[0]?.message ?? 'Invalid request',
+        error: validated.error.issues[0]?.message ?? 'Invalid request',
       };
     }
 
@@ -149,7 +149,7 @@ export class LinearInternalController {
     if (!validated.success) {
       return {
         success: false,
-        error: validated.error.errors[0]?.message ?? 'Invalid request',
+        error: validated.error.issues[0]?.message ?? 'Invalid request',
       };
     }
 
