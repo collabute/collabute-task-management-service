@@ -1,7 +1,12 @@
 import { BadRequestException, Injectable, Logger } from '@nestjs/common';
-import { eq } from 'drizzle-orm';
+import { eq, and } from 'drizzle-orm';
 import { TokenEncryptionService } from '../common';
-import { DrizzleService, linearTeams, linearWorkspaces } from '../database';
+import {
+  DrizzleService,
+  linearTeams,
+  linearWorkspaces,
+  taskProviderConnections,
+} from '../database';
 import {
   LinearGraphQLResponseSchema,
   type CreateLinearIssueInput,
@@ -11,6 +16,7 @@ import {
   type LinearIssue,
   type LinearTeam,
   type LinearUser,
+  type LinearWorkspaceStatus,
   type TeamMembersQueryResponse,
   type TeamsQueryResponse,
   type ViewerQueryResponse,
@@ -218,6 +224,7 @@ export class LinearApiService {
         ...(input.assigneeId && { assigneeId: input.assigneeId }),
         ...(input.priority !== undefined && { priority: input.priority }),
         ...(input.dueDate && { dueDate: input.dueDate }),
+        ...(input.stateId && { stateId: input.stateId }),
       },
     };
     const data = await this.executeQuery<IssueUpdateMutationResponse>(
@@ -316,7 +323,197 @@ export class LinearApiService {
     }
   }
 
+  /**
+   * Create a sub-issue under a parent issue.
+   * Uses the parent's team automatically.
+   */
+  async createSubIssue(
+    organizationId: string,
+    parentIssueId: string,
+    input: {
+      title: string;
+      description?: string;
+      priority?: number;
+    },
+  ): Promise<LinearIssue> {
+    // First get the parent issue to find its team
+    const parentData = await this.executeQuery<{
+      issue: { id: string; team: { id: string } };
+    }>(
+      organizationId,
+      `query($id: String!) { issue(id: $id) { id team { id } } }`,
+      { id: parentIssueId },
+    );
+
+    const teamId = parentData.issue.team.id;
+
+    const mutation = `mutation($input: IssueCreateInput!) { issueCreate(input: $input) { success issue { id identifier title description url priority state { id name } assignee { id name email } createdAt } } }`;
+    const variables = {
+      input: {
+        teamId,
+        parentId: parentIssueId,
+        title: input.title,
+        ...(input.description && { description: input.description }),
+        ...(input.priority !== undefined && { priority: input.priority }),
+      },
+    };
+
+    const data = await this.executeQuery<IssueCreateMutationResponse>(
+      organizationId,
+      mutation,
+      variables,
+    );
+
+    if (!data.issueCreate.success || !data.issueCreate.issue) {
+      throw new BadRequestException('Failed to create Linear sub-issue');
+    }
+
+    this.logger.log(
+      `Created Linear sub-issue ${data.issueCreate.issue.identifier} under ${parentIssueId}`,
+    );
+    return data.issueCreate.issue;
+  }
+
+  /**
+   * Add a comment to an issue.
+   */
+  async addComment(
+    organizationId: string,
+    issueId: string,
+    body: string,
+  ): Promise<{ id: string; body: string }> {
+    const mutation = `mutation($input: CommentCreateInput!) { commentCreate(input: $input) { success comment { id body } } }`;
+    const variables = {
+      input: {
+        issueId,
+        body,
+      },
+    };
+
+    const data = await this.executeQuery<{
+      commentCreate: {
+        success: boolean;
+        comment?: { id: string; body: string };
+      };
+    }>(organizationId, mutation, variables);
+
+    if (!data.commentCreate.success || !data.commentCreate.comment) {
+      throw new BadRequestException('Failed to add comment to Linear issue');
+    }
+
+    this.logger.log(`Added comment to Linear issue ${issueId}`);
+    return data.commentCreate.comment;
+  }
+
+  /**
+   * Get issue with full context (sub-issues, parent).
+   */
+  async getIssueWithContext(
+    organizationId: string,
+    issueId: string,
+  ): Promise<{
+    issue: LinearIssue;
+    subIssues: LinearIssue[];
+    parentIssue: LinearIssue | null;
+  } | null> {
+    try {
+      const data = await this.executeQuery<{
+        issue: LinearIssue & {
+          children: { nodes: LinearIssue[] };
+          parent?: LinearIssue;
+        };
+      }>(
+        organizationId,
+        `query($id: String!) { 
+          issue(id: $id) { 
+            id identifier title description url priority 
+            state { id name } 
+            assignee { id name email } 
+            createdAt
+            children { nodes { id identifier title description url priority state { id name } } }
+            parent { id identifier title description url priority state { id name } }
+          } 
+        }`,
+        { id: issueId },
+      );
+
+      return {
+        issue: data.issue,
+        subIssues: data.issue.children?.nodes ?? [],
+        parentIssue: data.issue.parent ?? null,
+      };
+    } catch {
+      return null;
+    }
+  }
+
   clearCache(organizationId: string): void {
     this.clients.delete(organizationId);
+  }
+
+  /**
+   * Get workspace connection status.
+   * Moved from LinearOAuthService since OAuth is now in gateway.
+   */
+  async getWorkspaceStatus(
+    organizationId: string,
+  ): Promise<LinearWorkspaceStatus> {
+    const [workspace] = await this.drizzle.db
+      .select()
+      .from(linearWorkspaces)
+      .where(eq(linearWorkspaces.organizationId, organizationId))
+      .limit(1);
+
+    if (!workspace) {
+      return { isConnected: false };
+    }
+
+    return {
+      isConnected: true,
+      organizationName: workspace.linearOrganizationName ?? undefined,
+      defaultTeamId: workspace.defaultTeamId ?? undefined,
+      defaultTeamName: workspace.defaultTeamName ?? undefined,
+      installedAt: workspace.createdAt,
+    };
+  }
+
+  /**
+   * Set the default team for Linear integration.
+   * Moved from LinearOAuthService since OAuth is now in gateway.
+   */
+  async setDefaultTeam(
+    organizationId: string,
+    teamId: string,
+    teamName: string,
+  ): Promise<void> {
+    const [workspace] = await this.drizzle.db
+      .select()
+      .from(linearWorkspaces)
+      .where(eq(linearWorkspaces.organizationId, organizationId))
+      .limit(1);
+
+    if (!workspace) {
+      throw new BadRequestException('No Linear workspace connected');
+    }
+
+    await this.drizzle.db
+      .update(linearWorkspaces)
+      .set({ defaultTeamId: teamId, defaultTeamName: teamName })
+      .where(eq(linearWorkspaces.id, workspace.id));
+
+    // Also update task_provider_connections defaultProjectId
+    await this.drizzle.db
+      .update(taskProviderConnections)
+      .set({ defaultProjectId: teamId, defaultProjectName: teamName })
+      .where(
+        and(
+          eq(taskProviderConnections.organizationId, organizationId),
+          eq(taskProviderConnections.providerType, 'LINEAR'),
+        ),
+      );
+
+    this.logger.log(
+      `Set default Linear team to ${teamName} for org ${organizationId}`,
+    );
   }
 }
