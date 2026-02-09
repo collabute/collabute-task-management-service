@@ -12,6 +12,7 @@ import {
 import { z } from 'zod';
 import { InternalServiceGuard } from '../common';
 import { LinearApiService } from './linear-api.service';
+import { LinearSyncService } from './linear-sync.service';
 import type { LinearIssue } from './linear.types';
 
 // Request schemas
@@ -78,7 +79,10 @@ interface IssueContextResponse {
 export class LinearInternalController {
   private readonly logger = new Logger(LinearInternalController.name);
 
-  constructor(private readonly apiService: LinearApiService) {}
+  constructor(
+    private readonly apiService: LinearApiService,
+    private readonly syncService: LinearSyncService,
+  ) {}
 
   /**
    * Create a sub-issue under a parent issue.
@@ -303,6 +307,29 @@ export class LinearInternalController {
       return { success: true, data: { isConnected: status.isConnected } };
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Unknown error';
+      return { success: false, error: message };
+    }
+  }
+
+  /**
+   * Clean up all Linear-related cached data for an organization.
+   * Called by gateway when Linear workspace is disconnected.
+   * POST /internal/linear/cleanup
+   */
+  @Post('cleanup')
+  async cleanup(
+    @Headers('x-organization-id') organizationId: string,
+  ): Promise<ApiResponse<{ cleaned: boolean }>> {
+    if (!organizationId) {
+      return { success: false, error: 'Organization ID required' };
+    }
+
+    try {
+      await this.syncService.cleanupOrganizationData(organizationId);
+      return { success: true, data: { cleaned: true } };
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Unknown error';
+      this.logger.error(`Failed to clean up Linear data: ${message}`);
       return { success: false, error: message };
     }
   }

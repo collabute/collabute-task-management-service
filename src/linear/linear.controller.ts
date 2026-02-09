@@ -9,6 +9,7 @@ import {
   UseGuards,
 } from '@nestjs/common';
 import { CurrentUser, InternalAuthGuard, type RequestUser } from '../common';
+import { RequirePermissions, Permission } from '../common/guards/permissions.guard';
 import { LinearApiService } from './linear-api.service';
 import { LinearSyncService } from './linear-sync.service';
 import { LinearUserMatcherService } from './linear-user-matcher.service';
@@ -45,6 +46,7 @@ export class LinearController {
   ) {}
 
   @Get('teams')
+  @RequirePermissions(Permission.INTEGRATION_VIEW)
   async listTeams(@CurrentUser() user: RequestUser): Promise<LinearTeam[]> {
     if (!user.organizationId)
       throw new BadRequestException('User must be part of an organization');
@@ -52,6 +54,7 @@ export class LinearController {
   }
 
   @Post('teams/sync')
+  @RequirePermissions(Permission.INTEGRATION_CONFIGURE)
   async syncTeams(@CurrentUser() user: RequestUser): Promise<LinearTeam[]> {
     if (!user.organizationId)
       throw new BadRequestException('User must be part of an organization');
@@ -60,6 +63,7 @@ export class LinearController {
   }
 
   @Post('teams/default')
+  @RequirePermissions(Permission.INTEGRATION_CONFIGURE)
   async setDefaultTeam(
     @CurrentUser() user: RequestUser,
     @Body() input: SetDefaultTeamInput,
