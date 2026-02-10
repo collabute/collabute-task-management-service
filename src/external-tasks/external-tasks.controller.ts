@@ -29,14 +29,20 @@ const VALID_TASK_STATUSES: NormalizedTaskStatus[] = [
   'CANCELLED',
 ];
 
+const providerTypeSchema = z
+  .string()
+  .transform((s) => s.toUpperCase())
+  .pipe(z.enum(['LINEAR', 'JIRA', 'ASANA', 'MONDAY']))
+  .default('LINEAR');
+
 const SyncRequestSchema = z.object({
-  providerType: z.enum(['LINEAR', 'JIRA', 'ASANA', 'MONDAY']).default('LINEAR'),
+  providerType: providerTypeSchema,
   projectId: z.string().optional(),
   fullSync: z.boolean().optional().default(false),
 });
 
 const CreateTaskSchema = z.object({
-  providerType: z.enum(['LINEAR', 'JIRA', 'ASANA', 'MONDAY']).default('LINEAR'),
+  providerType: providerTypeSchema,
   title: z.string().min(1),
   description: z.string().optional(),
   priority: z.enum(['NONE', 'LOW', 'MEDIUM', 'HIGH', 'URGENT']).optional(),
