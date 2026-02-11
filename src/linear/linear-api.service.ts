@@ -70,7 +70,7 @@ export class LinearApiService {
   }
 
   private isTokenValid(expiresAt: Date | null): boolean {
-    if (!expiresAt) return false;
+    if (!expiresAt) return true; // No expiry means non-expiring token
     return expiresAt.getTime() > Date.now() + TOKEN_EXPIRY_BUFFER_MS;
   }
 

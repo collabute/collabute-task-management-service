@@ -96,6 +96,11 @@ export class LinearTaskProvider implements TaskProvider {
       this.logger.error(
         `Linear API request failed: ${response.status} - ${errorBody}`,
       );
+      if (response.status === 401) {
+        throw new Error(
+          'Linear access token is invalid or expired. Please reconnect your Linear workspace.',
+        );
+      }
       throw new Error(
         `Linear API request failed: ${response.status} - ${errorBody}`,
       );
@@ -386,7 +391,7 @@ export class LinearTaskProvider implements TaskProvider {
   async getUsers(projectId?: string): Promise<ProviderUser[]> {
     const query = projectId
       ? `
-        query($teamId: ID!) {
+        query($teamId: String!) {
           team(id: $teamId) {
             members { nodes { id name email displayName avatarUrl active } }
           }

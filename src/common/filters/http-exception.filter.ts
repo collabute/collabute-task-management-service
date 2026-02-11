@@ -28,8 +28,8 @@ export class HttpExceptionFilter implements ExceptionFilter {
           : ((exceptionResponse as { message?: string }).message ??
             exception.message);
     } else if (exception instanceof Error) {
-      message = exception.message;
-      this.logger.error(`Unhandled error: ${message}`, exception.stack);
+      // Log the full error server-side but never expose raw details to clients
+      this.logger.error(`Unhandled error: ${exception.message}`, exception.stack);
     }
 
     response.status(status).json({

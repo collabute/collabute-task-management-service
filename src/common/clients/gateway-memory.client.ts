@@ -35,6 +35,20 @@ export interface EmbedResponse {
   embeddings: number[][];
 }
 
+export interface AutoAssignMemberContext {
+  userId: string;
+  name: string;
+  assignedTaskCount: number;
+  completedSimilarTasks: number;
+  meetingParticipation: number;
+  recentDecisionCount: number;
+  topicExpertiseScore: number;
+}
+
+export interface AutoAssignContextResponse {
+  memberContexts: AutoAssignMemberContext[];
+}
+
 const TIMEOUT = 5000;
 
 /**
@@ -86,6 +100,23 @@ export class GatewayMemoryClient {
     } catch (error) {
       this.logger.warn('Embedding request failed', error);
       return [];
+    }
+  }
+
+  /** Fetch team member assignment context for auto-assign */
+  async getAutoAssignContext(request: {
+    organizationId: string;
+    taskTitle: string;
+    taskDescription?: string;
+  }): Promise<AutoAssignContextResponse> {
+    try {
+      return await this.post<AutoAssignContextResponse>(
+        '/internal/context/auto-assign',
+        request,
+      );
+    } catch (error) {
+      this.logger.warn('Auto-assign context fetch failed', error);
+      return { memberContexts: [] };
     }
   }
 

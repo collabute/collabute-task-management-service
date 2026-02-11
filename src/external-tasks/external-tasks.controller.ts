@@ -15,6 +15,7 @@ import { z } from 'zod';
 import { CurrentUser, InternalAuthGuard, type RequestUser } from '../common';
 import { ZodValidationPipe } from '../common/pipes';
 import { ExternalTasksService } from './external-tasks.service';
+import { InngestService } from '../inngest/inngest.service';
 import type {
   TaskProviderType,
   NormalizedTaskStatus,
@@ -65,7 +66,10 @@ const UpdateTaskSchema = z.object({
 @Controller('external-tasks')
 @UseGuards(InternalAuthGuard)
 export class ExternalTasksController {
-  constructor(private readonly externalTasksService: ExternalTasksService) {}
+  constructor(
+    private readonly externalTasksService: ExternalTasksService,
+    private readonly inngestService: InngestService,
+  ) {}
 
   @Get()
   async listTasks(
@@ -189,22 +193,29 @@ export class ExternalTasksController {
     @Body(new ZodValidationPipe(SyncRequestSchema))
     body: z.infer<typeof SyncRequestSchema>,
   ) {
-    const result = await this.externalTasksService.syncFromProvider(
-      user.organizationId,
-      body.providerType as TaskProviderType,
-      {
-        projectId: body.projectId,
-        fullSync: body.fullSync,
-      },
-    );
+    await this.inngestService.emitExternalTaskSyncRequested({
+      organizationId: user.organizationId,
+      providerType: body.providerType as TaskProviderType,
+      projectId: body.projectId,
+      fullSync: body.fullSync,
+    });
 
-    return {
-      success: result.errors.length === 0,
-      created: result.created,
-      updated: result.updated,
-      deleted: result.deleted,
-      errors: result.errors,
-    };
+    return { status: 'queued' as const };
+  }
+
+  @Post(':id/auto-assign')
+  @HttpCode(HttpStatus.OK)
+  async getAutoAssignSuggestions(
+    @CurrentUser() user: RequestUser,
+    @Param('id') taskId: string,
+  ) {
+    const suggestions =
+      await this.externalTasksService.getAutoAssignSuggestions(
+        user.organizationId,
+        taskId,
+      );
+
+    return { suggestions };
   }
 
   @Post()
