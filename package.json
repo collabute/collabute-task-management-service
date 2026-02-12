@@ -1,6 +1,6 @@
 {
   "name": "collabute-task-management-service",
-  "version": "2026.01.0",
+  "version": "2026.01.1",
   "description": "Task Management Service - Linear, Jira, and other PM tool integrations",
   "author": "",
   "private": true,

@@ -6,7 +6,6 @@ import {
   externalTasks,
   linearWorkspaces,
   meetings,
-  providerUserMappings,
   taskLinearIssues,
   tasks,
 } from '../database';
@@ -249,12 +248,8 @@ export class LinearSyncService {
       .delete(externalTasks)
       .where(eq(externalTasks.organizationId, organizationId));
 
-    // Delete provider user mappings (connectionId is gone, so match by org tasks)
-    // These are orphaned since the task_provider_connections record is deleted by the gateway
-    // We clean by finding mappings whose connectionId no longer exists
-    // But simpler: delete all mappings for this org's connections
-    // Since we don't have orgId on mappings, we can skip this - they're already orphaned
-    // and will be cleaned up naturally when a new connection is made
+    // Clear in-memory Linear API client cache so reconnect uses the new token
+    this.linearApi.clearCache(organizationId);
 
     this.logger.log(
       `Cleaned up Linear data for org ${organizationId}: ${taskIds.length} tasks removed`,

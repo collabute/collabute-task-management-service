@@ -9,7 +9,10 @@ import {
   UseGuards,
 } from '@nestjs/common';
 import { CurrentUser, InternalAuthGuard, type RequestUser } from '../common';
-import { RequirePermissions, Permission } from '../common/guards/permissions.guard';
+import {
+  RequirePermissions,
+  Permission,
+} from '../common/guards/permissions.guard';
 import { LinearApiService } from './linear-api.service';
 import { LinearSyncService } from './linear-sync.service';
 import { LinearUserMatcherService } from './linear-user-matcher.service';

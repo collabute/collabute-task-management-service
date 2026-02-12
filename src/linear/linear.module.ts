@@ -18,12 +18,12 @@ import { LinearController, TaskLinearController } from './linear.controller';
  * - Internal API for agent tools
  */
 @Module({
-  controllers: [LinearController, TaskLinearController, LinearInternalController],
-  providers: [
-    LinearApiService,
-    LinearUserMatcherService,
-    LinearSyncService,
+  controllers: [
+    LinearController,
+    TaskLinearController,
+    LinearInternalController,
   ],
+  providers: [LinearApiService, LinearUserMatcherService, LinearSyncService],
   exports: [LinearApiService, LinearUserMatcherService, LinearSyncService],
 })
 export class LinearModule {}

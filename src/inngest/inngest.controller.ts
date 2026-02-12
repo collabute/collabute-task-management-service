@@ -1,4 +1,11 @@
-import { Controller, All, Req, Res, Logger, OnModuleInit } from '@nestjs/common';
+import {
+  Controller,
+  All,
+  Req,
+  Res,
+  Logger,
+  OnModuleInit,
+} from '@nestjs/common';
 import { serve } from 'inngest/express';
 import type { Request, Response } from 'express';
 import { Public } from '../common';

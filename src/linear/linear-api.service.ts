@@ -42,9 +42,6 @@ export class LinearApiService {
   ) {}
 
   private async getClientForOrg(organizationId: string): Promise<CachedClient> {
-    const cached = this.clients.get(organizationId);
-    if (cached && this.isTokenValid(cached.tokenExpiresAt)) return cached;
-
     const [workspace] = await this.drizzle.db
       .select()
       .from(linearWorkspaces)
@@ -57,6 +54,16 @@ export class LinearApiService {
       throw new BadRequestException(
         'Linear access token expired. Please reconnect your Linear workspace.',
       );
+    }
+
+    // Return cached client only if it matches the current workspace (handles reconnect)
+    const cached = this.clients.get(organizationId);
+    if (
+      cached &&
+      cached.workspaceId === workspace.id &&
+      this.isTokenValid(cached.tokenExpiresAt)
+    ) {
+      return cached;
     }
 
     const decryptedToken = this.tokenEncryption.decrypt(workspace.accessToken);

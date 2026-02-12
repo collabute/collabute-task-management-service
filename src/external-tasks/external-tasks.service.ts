@@ -219,7 +219,10 @@ export class ExternalTasksService {
       throw new NotFoundException(`No ${providerType} connection found`);
     }
 
-    const provider = await this.getProviderForConnection(connection, organizationId);
+    const provider = await this.getProviderForConnection(
+      connection,
+      organizationId,
+    );
 
     const result: SyncResult = {
       created: 0,
@@ -264,6 +267,8 @@ export class ExternalTasksService {
                 status: task.status,
                 priority: task.priority,
                 assigneeExternalId: task.assigneeExternalId,
+                assigneeName: task.assigneeName,
+                assigneeAvatarUrl: task.assigneeAvatarUrl,
                 dueDate: task.dueDate,
                 externalUpdatedAt: task.externalUpdatedAt,
                 lastSyncedAt: new Date(),
@@ -284,6 +289,8 @@ export class ExternalTasksService {
               status: task.status,
               priority: task.priority,
               assigneeExternalId: task.assigneeExternalId,
+              assigneeName: task.assigneeName,
+              assigneeAvatarUrl: task.assigneeAvatarUrl,
               dueDate: task.dueDate,
               externalCreatedAt: task.externalCreatedAt,
               externalUpdatedAt: task.externalUpdatedAt,
@@ -337,7 +344,10 @@ export class ExternalTasksService {
       throw new NotFoundException(`No ${providerType} connection found`);
     }
 
-    const provider = await this.getProviderForConnection(connection, organizationId);
+    const provider = await this.getProviderForConnection(
+      connection,
+      organizationId,
+    );
 
     const projectId = input.projectId ?? connection.defaultProjectId;
     if (!projectId) {
@@ -367,6 +377,8 @@ export class ExternalTasksService {
         status: created.status,
         priority: created.priority,
         assigneeExternalId: created.assigneeExternalId,
+        assigneeName: created.assigneeName,
+        assigneeAvatarUrl: created.assigneeAvatarUrl,
         dueDate: created.dueDate,
         externalCreatedAt: created.externalCreatedAt,
         externalUpdatedAt: created.externalUpdatedAt,
@@ -409,7 +421,10 @@ export class ExternalTasksService {
       throw new NotFoundException('Provider connection not found');
     }
 
-    const provider = await this.getProviderForConnection(connection, task.organizationId);
+    const provider = await this.getProviderForConnection(
+      connection,
+      task.organizationId,
+    );
 
     const updated = await provider.updateTask(task.externalId, {
       title: updates.title,
@@ -429,6 +444,8 @@ export class ExternalTasksService {
         status: updated.status,
         priority: updated.priority,
         assigneeExternalId: updated.assigneeExternalId,
+        assigneeName: updated.assigneeName,
+        assigneeAvatarUrl: updated.assigneeAvatarUrl,
         dueDate: updated.dueDate,
         externalUpdatedAt: updated.externalUpdatedAt,
         lastSyncedAt: new Date(),
@@ -460,34 +477,36 @@ export class ExternalTasksService {
 
       const whereClause = and(...conditions);
 
-      const [statusCounts, priorityCounts, [overdueResult]] = await Promise.all([
-        this.drizzle.db
-          .select({
-            status: externalTasks.status,
-            count: sql<number>`count(*)::int`,
-          })
-          .from(externalTasks)
-          .where(whereClause)
-          .groupBy(externalTasks.status),
-        this.drizzle.db
-          .select({
-            priority: externalTasks.priority,
-            count: sql<number>`count(*)::int`,
-          })
-          .from(externalTasks)
-          .where(whereClause)
-          .groupBy(externalTasks.priority),
-        this.drizzle.db
-          .select({ count: sql<number>`count(*)::int` })
-          .from(externalTasks)
-          .where(
-            and(
-              ...conditions,
-              sql`${externalTasks.dueDate} < NOW()`,
-              sql`${externalTasks.status} NOT IN ('DONE', 'CANCELLED')`,
+      const [statusCounts, priorityCounts, [overdueResult]] = await Promise.all(
+        [
+          this.drizzle.db
+            .select({
+              status: externalTasks.status,
+              count: sql<number>`count(*)::int`,
+            })
+            .from(externalTasks)
+            .where(whereClause)
+            .groupBy(externalTasks.status),
+          this.drizzle.db
+            .select({
+              priority: externalTasks.priority,
+              count: sql<number>`count(*)::int`,
+            })
+            .from(externalTasks)
+            .where(whereClause)
+            .groupBy(externalTasks.priority),
+          this.drizzle.db
+            .select({ count: sql<number>`count(*)::int` })
+            .from(externalTasks)
+            .where(
+              and(
+                ...conditions,
+                sql`${externalTasks.dueDate} < NOW()`,
+                sql`${externalTasks.status} NOT IN ('DONE', 'CANCELLED')`,
+              ),
             ),
-          ),
-      ]);
+        ],
+      );
 
       const byStatus: Record<string, number> = {};
       let total = 0;
@@ -512,7 +531,9 @@ export class ExternalTasksService {
         `Failed to get task stats for org ${organizationId}`,
         error instanceof Error ? error.stack : String(error),
       );
-      throw new InternalServerErrorException('Failed to retrieve task statistics');
+      throw new InternalServerErrorException(
+        'Failed to retrieve task statistics',
+      );
     }
   }
 
@@ -628,7 +649,9 @@ export class ExternalTasksService {
         `Failed to get overdue tasks for org ${organizationId}`,
         error instanceof Error ? error.stack : String(error),
       );
-      throw new InternalServerErrorException('Failed to retrieve overdue tasks');
+      throw new InternalServerErrorException(
+        'Failed to retrieve overdue tasks',
+      );
     }
   }
 
@@ -667,7 +690,9 @@ export class ExternalTasksService {
         `Failed to get recent activity for org ${organizationId}`,
         error instanceof Error ? error.stack : String(error),
       );
-      throw new InternalServerErrorException('Failed to retrieve recent activity');
+      throw new InternalServerErrorException(
+        'Failed to retrieve recent activity',
+      );
     }
   }
 
@@ -685,7 +710,10 @@ export class ExternalTasksService {
       return [];
     }
 
-    const provider = await this.getProviderForConnection(connection, organizationId);
+    const provider = await this.getProviderForConnection(
+      connection,
+      organizationId,
+    );
     const projectId = connection.defaultProjectId ?? undefined;
 
     try {
@@ -717,7 +745,9 @@ export class ExternalTasksService {
       ).catch((error) => {
         // Re-throw auth/expiry errors so the client sees them
         if (error instanceof BadRequestException) throw error;
-        this.logger.error(`Failed to get team members for auto-assign: ${error}`);
+        this.logger.error(
+          `Failed to get team members for auto-assign: ${error}`,
+        );
         return [] as Awaited<ReturnType<typeof this.getTeamMembers>>;
       }),
       this.gatewayMemory.getAutoAssignContext({

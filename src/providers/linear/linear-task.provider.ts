@@ -32,7 +32,7 @@ interface LinearIssue {
   url: string;
   priority: number;
   state: { id: string; name: string };
-  assignee?: { id: string; name: string; email: string };
+  assignee?: { id: string; name: string; email: string; avatarUrl?: string };
   dueDate?: string;
   createdAt: string;
   updatedAt: string;
@@ -136,6 +136,8 @@ export class LinearTaskProvider implements TaskProvider {
       priority: mapPriorityFromLinear(issue.priority),
       assigneeUserId: null, // Mapped by caller
       assigneeExternalId: issue.assignee?.id ?? null,
+      assigneeName: issue.assignee?.name ?? null,
+      assigneeAvatarUrl: issue.assignee?.avatarUrl ?? null,
       reporterExternalId: null,
       dueDate: issue.dueDate ? new Date(issue.dueDate) : null,
       providerMetadata: {
@@ -157,7 +159,7 @@ export class LinearTaskProvider implements TaskProvider {
           issue {
             id identifier title description url priority
             state { id name }
-            assignee { id name email }
+            assignee { id name email avatarUrl }
             dueDate createdAt updatedAt
           }
         }
@@ -204,7 +206,7 @@ export class LinearTaskProvider implements TaskProvider {
           issue {
             id identifier title description url priority
             state { id name }
-            assignee { id name email }
+            assignee { id name email avatarUrl }
             dueDate createdAt updatedAt
           }
         }
@@ -262,7 +264,7 @@ export class LinearTaskProvider implements TaskProvider {
         issue(id: $id) {
           id identifier title description url priority
           state { id name }
-          assignee { id name email }
+          assignee { id name email avatarUrl }
           dueDate createdAt updatedAt
         }
       }
@@ -293,7 +295,7 @@ export class LinearTaskProvider implements TaskProvider {
           nodes {
             id identifier title description url priority
             state { id name }
-            assignee { id name email }
+            assignee { id name email avatarUrl }
             dueDate createdAt updatedAt
           }
         }
@@ -337,7 +339,7 @@ export class LinearTaskProvider implements TaskProvider {
           nodes {
             id identifier title description url priority
             state { id name }
-            assignee { id name email }
+            assignee { id name email avatarUrl }
             dueDate createdAt updatedAt
           }
         }
@@ -371,7 +373,7 @@ export class LinearTaskProvider implements TaskProvider {
           nodes {
             id identifier title description url priority
             state { id name }
-            assignee { id name email }
+            assignee { id name email avatarUrl }
             dueDate createdAt updatedAt
           }
         }

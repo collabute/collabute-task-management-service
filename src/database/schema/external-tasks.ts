@@ -36,6 +36,8 @@ export const externalTasks = pgTable(
 
     assigneeUserId: text('assignee_user_id'),
     assigneeExternalId: text('assignee_external_id'),
+    assigneeName: text('assignee_name'),
+    assigneeAvatarUrl: text('assignee_avatar_url'),
     reporterExternalId: text('reporter_external_id'),
 
     dueDate: timestamp('due_date', { withTimezone: true }),

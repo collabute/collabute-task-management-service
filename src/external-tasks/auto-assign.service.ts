@@ -10,17 +10,13 @@ const AssigneeSuggestionSchema = z.object({
   memberExternalId: z
     .string()
     .describe('The exact external ID of the team member from the list'),
-  memberName: z
-    .string()
-    .describe('Display name of the suggested team member'),
+  memberName: z.string().describe('Display name of the suggested team member'),
   confidence: z
     .number()
     .min(0)
     .max(1)
     .describe('Confidence score between 0.0 and 1.0'),
-  reason: z
-    .string()
-    .describe('Brief reason for the suggestion'),
+  reason: z.string().describe('Brief reason for the suggestion'),
   signals: z
     .array(z.string())
     .describe(
@@ -137,8 +133,7 @@ export class AutoAssignService {
       if (trace) {
         trace.update({
           output: {
-            error:
-              error instanceof Error ? error.message : 'Unknown error',
+            error: error instanceof Error ? error.message : 'Unknown error',
             fallback: 'workload',
           },
         });
