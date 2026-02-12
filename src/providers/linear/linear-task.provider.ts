@@ -361,7 +361,7 @@ export class LinearTaskProvider implements TaskProvider {
     projectId?: string,
   ): Promise<NormalizedTask[]> {
     const query = `
-      query($teamId: ID, $since: DateTime!) {
+      query($teamId: ID, $since: DateTimeOrDuration!) {
         issues(
           filter: {
             team: { id: { eq: $teamId } }

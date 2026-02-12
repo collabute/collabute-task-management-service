@@ -64,6 +64,26 @@ export class InngestService {
     }
   }
 
+  /** Emit a debounced sync event (webhook-triggered, batches rapid changes) */
+  async emitExternalTaskSyncDebounced(
+    data: ExternalTaskSyncRequestedEventData,
+  ): Promise<void> {
+    try {
+      await inngest.send({
+        name: INNGEST_EVENTS.EXTERNAL_TASK_SYNC_DEBOUNCED,
+        data,
+      });
+      this.logger.debug(
+        `Emitted ${INNGEST_EVENTS.EXTERNAL_TASK_SYNC_DEBOUNCED} for org ${data.organizationId}`,
+      );
+    } catch (error) {
+      this.logger.error(
+        'Failed to emit debounced external task sync event',
+        error,
+      );
+    }
+  }
+
   async emitSuggestionGenerationRequested(
     data: SuggestionGenerationRequestedEventData,
   ): Promise<void> {

@@ -12,17 +12,22 @@ import { Public } from '../common';
 import { inngest } from './inngest.client';
 import { createInngestFunctions } from './functions';
 import { ExternalTasksService } from '../external-tasks/external-tasks.service';
+import { DrizzleService } from '../database';
 
 @Controller('inngest')
 export class InngestController implements OnModuleInit {
   private readonly logger = new Logger(InngestController.name);
   private handler!: ReturnType<typeof serve>;
 
-  constructor(private readonly externalTasksService: ExternalTasksService) {}
+  constructor(
+    private readonly externalTasksService: ExternalTasksService,
+    private readonly drizzle: DrizzleService,
+  ) {}
 
   onModuleInit() {
     const functions = createInngestFunctions({
       externalTasksService: this.externalTasksService,
+      drizzle: this.drizzle,
     });
 
     this.handler = serve({

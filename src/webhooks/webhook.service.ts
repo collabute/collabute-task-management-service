@@ -128,6 +128,15 @@ export class WebhookService {
       default:
         this.logger.debug(`Ignoring Issue action: ${payload.action}`);
     }
+
+    // Trigger debounced full sync to backfill assignee name/avatar data
+    if (payload.action === 'create' || payload.action === 'update') {
+      await this.inngestService.emitExternalTaskSyncDebounced({
+        organizationId: connection.organizationId,
+        providerType: 'LINEAR',
+        fullSync: false,
+      });
+    }
   }
 
   private async handleIssueCreated(

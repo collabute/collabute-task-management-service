@@ -177,6 +177,18 @@ export class ExternalTasksController {
     return { members };
   }
 
+  @Get('sync-status')
+  async getSyncStatus(
+    @CurrentUser() user: RequestUser,
+    @Query('providerType')
+    providerType: TaskProviderType = 'LINEAR' as TaskProviderType,
+  ) {
+    return this.externalTasksService.getSyncStatus(
+      user.organizationId,
+      providerType,
+    );
+  }
+
   @Get(':id')
   async getTask(@Param('id') id: string) {
     const task = await this.externalTasksService.getTask(id);

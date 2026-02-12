@@ -116,6 +116,17 @@ export class ExternalTasksService {
   }
 
   /**
+   * Check if a sync is currently in progress for an organization
+   */
+  async getSyncStatus(
+    organizationId: string,
+    providerType: TaskProviderType = 'LINEAR' as TaskProviderType,
+  ): Promise<{ inProgress: boolean }> {
+    const connection = await this.getConnection(organizationId, providerType);
+    return { inProgress: connection?.syncInProgress ?? false };
+  }
+
+  /**
    * List cached external tasks for an organization
    */
   async listTasks(
@@ -139,25 +150,33 @@ export class ExternalTasksService {
 
     try {
       const whereClause = and(...conditions);
+      const { tasks, countResult } = await this.drizzle.db.transaction(
+        async (tx) => {
+          const tasks = await tx
+            .select()
+            .from(externalTasks)
+            .where(whereClause)
+            .orderBy(sql`${externalTasks.externalUpdatedAt} DESC NULLS LAST`)
+            .limit(options?.limit ?? 50)
+            .offset(options?.offset ?? 0);
 
-      const [tasks, [countResult]] = await Promise.all([
-        this.drizzle.db
-          .select()
-          .from(externalTasks)
-          .where(whereClause)
-          .orderBy(sql`${externalTasks.externalUpdatedAt} DESC NULLS LAST`)
-          .limit(options?.limit ?? 50)
-          .offset(options?.offset ?? 0),
-        this.drizzle.db
-          .select({ count: sql<number>`count(*)::int` })
-          .from(externalTasks)
-          .where(whereClause),
-      ]);
+          const [countResult] = await tx
+            .select({ count: sql<number>`count(*)::int` })
+            .from(externalTasks)
+            .where(whereClause);
+
+          return { tasks, countResult };
+        },
+      );
 
       return { tasks, total: countResult?.count ?? 0 };
     } catch (error) {
+      const errorMessage =
+        error instanceof Error
+          ? `${error.name}: ${error.message}`
+          : String(error);
       this.logger.error(
-        `Failed to list tasks for org ${organizationId}`,
+        `Failed to list tasks for org ${organizationId}: ${errorMessage}`,
         error instanceof Error ? error.stack : String(error),
       );
       throw new InternalServerErrorException('Failed to retrieve tasks');

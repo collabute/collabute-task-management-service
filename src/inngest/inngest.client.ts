@@ -18,6 +18,9 @@ type TaskManagementEvents = {
   'task-management/external-task-sync.requested': {
     data: ExternalTaskSyncRequestedEventData;
   };
+  'task-management/external-task-sync.debounced': {
+    data: ExternalTaskSyncRequestedEventData;
+  };
   'task-management/suggestion-generation.requested': {
     data: SuggestionGenerationRequestedEventData;
   };

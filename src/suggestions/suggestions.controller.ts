@@ -11,6 +11,7 @@ import {
   UseGuards,
   BadRequestException,
 } from '@nestjs/common';
+import { CurrentUser, type RequestUser } from '../common/decorators/current-user.decorator';
 import { InternalAuthGuard } from '../common/guards';
 import { SuggestionsService } from './suggestions.service';
 import { SuggestionGeneratorService } from './suggestion-generator.service';
@@ -107,11 +108,17 @@ export class SuggestionsController {
 
   @Get()
   async list(
-    @Query('organizationId') organizationId: string,
-    @Query() query: ListSuggestionsQuery,
+    @CurrentUser() user: RequestUser | undefined,
+    @Query('organizationId') organizationId?: string,
+    @Query() query: ListSuggestionsQuery = {},
   ) {
+    const resolvedOrganizationId = user?.organizationId ?? organizationId;
+    if (!resolvedOrganizationId) {
+      throw new BadRequestException('Missing organization context');
+    }
+
     const suggestions = await this.suggestionsService.list({
-      organizationId,
+      organizationId: resolvedOrganizationId,
       userId: query.userId,
       status: query.status,
       meetingId: query.meetingId,
@@ -124,11 +131,17 @@ export class SuggestionsController {
 
   @Get('pending-count')
   async getPendingCount(
-    @Query('organizationId') organizationId: string,
+    @CurrentUser() user: RequestUser | undefined,
+    @Query('organizationId') organizationId?: string,
     @Query('userId') userId?: string,
   ) {
+    const resolvedOrganizationId = user?.organizationId ?? organizationId;
+    if (!resolvedOrganizationId) {
+      throw new BadRequestException('Missing organization context');
+    }
+
     const count = await this.suggestionsService.getPendingCount(
-      organizationId,
+      resolvedOrganizationId,
       userId,
     );
     return { count };

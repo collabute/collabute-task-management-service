@@ -97,6 +97,7 @@ export const INNGEST_EVENTS = {
   LINEAR_ISSUE_SYNCED: 'task-management/linear-issue.synced',
   EXTERNAL_WEBHOOK_RECEIVED: 'task-management/external-webhook.received',
   EXTERNAL_TASK_SYNC_REQUESTED: 'task-management/external-task-sync.requested',
+  EXTERNAL_TASK_SYNC_DEBOUNCED: 'task-management/external-task-sync.debounced',
   SUGGESTION_GENERATION_REQUESTED:
     'task-management/suggestion-generation.requested',
   // Cross-service event (emitted by meeting-service)
