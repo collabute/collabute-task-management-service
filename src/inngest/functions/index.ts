@@ -12,6 +12,9 @@ export interface InngestFunctionDeps {
 export function createInngestFunctions(deps: InngestFunctionDeps) {
   return [
     createExternalTaskSyncFunction(deps.externalTasksService, deps.drizzle),
-    createExternalTaskSyncDebouncedFunction(deps.externalTasksService, deps.drizzle),
+    createExternalTaskSyncDebouncedFunction(
+      deps.externalTasksService,
+      deps.drizzle,
+    ),
   ];
 }

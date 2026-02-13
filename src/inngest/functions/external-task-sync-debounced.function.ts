@@ -38,7 +38,10 @@ export function createExternalTaskSyncDebouncedFunction(
         .where(
           and(
             eq(taskProviderConnections.organizationId, organizationId),
-            eq(taskProviderConnections.providerType, providerType as TaskProviderType),
+            eq(
+              taskProviderConnections.providerType,
+              providerType as TaskProviderType,
+            ),
           ),
         );
 
@@ -69,7 +72,10 @@ export function createExternalTaskSyncDebouncedFunction(
           .where(
             and(
               eq(taskProviderConnections.organizationId, organizationId),
-              eq(taskProviderConnections.providerType, providerType as TaskProviderType),
+              eq(
+                taskProviderConnections.providerType,
+                providerType as TaskProviderType,
+              ),
             ),
           );
       }

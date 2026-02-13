@@ -11,7 +11,10 @@ import {
   UseGuards,
   BadRequestException,
 } from '@nestjs/common';
-import { CurrentUser, type RequestUser } from '../common/decorators/current-user.decorator';
+import {
+  CurrentUser,
+  type RequestUser,
+} from '../common/decorators/current-user.decorator';
 import { InternalAuthGuard } from '../common/guards';
 import { SuggestionsService } from './suggestions.service';
 import { SuggestionGeneratorService } from './suggestion-generator.service';
