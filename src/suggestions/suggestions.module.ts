@@ -6,10 +6,12 @@ import { SuggestionExecutorService } from './suggestion-executor.service';
 import { NotificationGeneratorService } from './notification-generator.service';
 import { AssigneeResolverService } from './assignee-resolver.service';
 import { PreferenceLearnerService } from './preference-learner.service';
+import { TriageService } from './triage.service';
 import { AiModule } from '../ai';
 import { ProvidersModule } from '../providers';
 import { LinearModule } from '../linear/linear.module';
 import { ExternalTasksModule } from '../external-tasks/external-tasks.module';
+import { GatewayMemoryClient, InboxClient } from '../common';
 
 @Module({
   imports: [AiModule, ProvidersModule, LinearModule, ExternalTasksModule],
@@ -21,6 +23,9 @@ import { ExternalTasksModule } from '../external-tasks/external-tasks.module';
     NotificationGeneratorService,
     AssigneeResolverService,
     PreferenceLearnerService,
+    TriageService,
+    GatewayMemoryClient,
+    InboxClient,
   ],
   exports: [
     SuggestionsService,
@@ -29,6 +34,7 @@ import { ExternalTasksModule } from '../external-tasks/external-tasks.module';
     NotificationGeneratorService,
     AssigneeResolverService,
     PreferenceLearnerService,
+    TriageService,
   ],
 })
 export class SuggestionsModule {}

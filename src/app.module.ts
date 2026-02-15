@@ -10,6 +10,7 @@ import { ExternalTasksModule } from './external-tasks';
 import { WebhooksModule } from './webhooks';
 import { AiModule } from './ai';
 import { SuggestionsModule } from './suggestions';
+import { ContextGraphModule } from './context-graph/context-graph.module';
 import { AppController } from './app.controller';
 
 @Module({
@@ -25,6 +26,7 @@ import { AppController } from './app.controller';
     WebhooksModule,
     AiModule,
     SuggestionsModule,
+    ContextGraphModule,
   ],
   controllers: [AppController],
 })

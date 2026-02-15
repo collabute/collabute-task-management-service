@@ -72,7 +72,9 @@ export type LinearSyncStatus = (typeof linearSyncStatusEnum.enumValues)[number];
 export type TaskStatus = (typeof taskStatusEnum.enumValues)[number];
 export type TaskPriority = (typeof taskPriorityEnum.enumValues)[number];
 export type TaskProviderType = (typeof taskProviderTypeEnum.enumValues)[number];
-export type NormalizedTaskStatus = (typeof normalizedTaskStatusEnum.enumValues)[number];
-export type NormalizedTaskPriority = (typeof normalizedTaskPriorityEnum.enumValues)[number];
+export type NormalizedTaskStatus =
+  (typeof normalizedTaskStatusEnum.enumValues)[number];
+export type NormalizedTaskPriority =
+  (typeof normalizedTaskPriorityEnum.enumValues)[number];
 export type SuggestionType = (typeof suggestionTypeEnum.enumValues)[number];
 export type SuggestionStatus = (typeof suggestionStatusEnum.enumValues)[number];

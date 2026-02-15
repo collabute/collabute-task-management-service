@@ -98,14 +98,26 @@ export const taskSuggestions = pgTable(
 
     // Deduplication (Phase 1)
     duplicateOf: text('duplicate_of'), // External task ID if duplicate
-    duplicateIndicator: jsonb('duplicate_indicator').$type<DuplicateIndicator>(),
+    duplicateIndicator: jsonb(
+      'duplicate_indicator',
+    ).$type<DuplicateIndicator>(),
 
     // Related issues (Phase 2)
-    relatedExternalTaskIds: jsonb('related_external_task_ids').$type<string[]>(),
-    relatedExternalTaskKeys: jsonb('related_external_task_keys').$type<string[]>(),
+    relatedExternalTaskIds: jsonb('related_external_task_ids').$type<
+      string[]
+    >(),
+    relatedExternalTaskKeys: jsonb('related_external_task_keys').$type<
+      string[]
+    >(),
 
     // Inferred labels (Phase 2)
     inferredLabels: jsonb('inferred_labels').$type<InferredLabel[]>(),
+
+    // Triage metadata (Phase 2: Intelligent Task Triage)
+    triageTier: text('triage_tier'), // 'critical' | 'should-do' | 'nice-to-have'
+    triageReason: text('triage_reason'), // LLM explanation of tier assignment
+    triageScore: real('triage_score'), // 0-1 urgency/impact composite score
+    triagedAt: timestamp('triaged_at', { withTimezone: true }),
 
     // Provider targeting
     providerType: taskProviderTypeEnum('provider_type'),
@@ -268,7 +280,9 @@ export const suggestionFeedback = pgTable(
 
     // Diff flags for quick analysis
     titleModified: boolean('title_modified').notNull().default(false),
-    descriptionModified: boolean('description_modified').notNull().default(false),
+    descriptionModified: boolean('description_modified')
+      .notNull()
+      .default(false),
     priorityModified: boolean('priority_modified').notNull().default(false),
     dueDateModified: boolean('due_date_modified').notNull().default(false),
     assigneeModified: boolean('assignee_modified').notNull().default(false),

@@ -8,6 +8,9 @@ import {
   type SuggestionStatus,
 } from '../database/schema';
 import { TaskProviderFactoryService } from '../providers';
+import { ContextPublisherService } from '../context-graph/context-publisher.service';
+import { InboxClient } from '../common';
+import { NotificationGeneratorService } from './notification-generator.service';
 import type {
   ApproveSuggestionInput,
   RejectSuggestionInput,
@@ -21,9 +24,14 @@ export class SuggestionExecutorService {
   constructor(
     private readonly drizzle: DrizzleService,
     private readonly providerFactory: TaskProviderFactoryService,
+    private readonly contextPublisher: ContextPublisherService,
+    private readonly inboxClient: InboxClient,
+    private readonly notificationGenerator: NotificationGeneratorService,
   ) {}
 
-  async approve(input: ApproveSuggestionInput): Promise<SuggestionExecutionResult> {
+  async approve(
+    input: ApproveSuggestionInput,
+  ): Promise<SuggestionExecutionResult> {
     const suggestion = await this.getSuggestion(input.suggestionId);
 
     if (!suggestion) {
@@ -31,7 +39,9 @@ export class SuggestionExecutorService {
     }
 
     if (suggestion.status !== 'PENDING') {
-      throw new Error(`Suggestion is not pending (status: ${suggestion.status})`);
+      throw new Error(
+        `Suggestion is not pending (status: ${suggestion.status})`,
+      );
     }
 
     // Record feedback for preference learning (before execution)
@@ -50,8 +60,31 @@ export class SuggestionExecutorService {
     // Execute the suggestion
     const result = await this.execute(suggestion, input);
 
+    // Create inbox notification (TASK_APPROVED) after successful execution
+    if (
+      result.success &&
+      result.externalTaskId &&
+      result.externalTaskKey &&
+      this.inboxClient.isAvailable()
+    ) {
+      const title =
+        input.modifications?.title ||
+        suggestion.suggestedTitle ||
+        suggestion.title;
+      void this.createTaskApprovedInboxNotification(
+        input.userId,
+        suggestion.organizationId,
+        result.externalTaskId,
+        result.externalTaskKey,
+        title,
+        suggestion.providerType ?? 'LINEAR',
+      );
+    }
+
     // Update final status
-    const finalStatus: SuggestionStatus = result.success ? 'EXECUTED' : 'FAILED';
+    const finalStatus: SuggestionStatus = result.success
+      ? 'EXECUTED'
+      : 'FAILED';
     await this.updateStatus(
       input.suggestionId,
       'APPROVED',
@@ -60,6 +93,43 @@ export class SuggestionExecutorService {
       'executed',
       { result },
     );
+
+    // Publish context event for graph storage
+    const modifications = input.modifications;
+    const finalAssigneeId =
+      modifications?.assigneeId ?? suggestion.suggestedAssigneeId;
+    void this.contextPublisher.publishSuggestionReviewed({
+      suggestionId: suggestion.id,
+      organizationId: suggestion.organizationId,
+      userId: input.userId,
+      action: 'approved',
+      suggestionType: suggestion.type,
+      originalConfidence: suggestion.confidence,
+      modifications: modifications
+        ? {
+            titleModified:
+              !!modifications.title &&
+              modifications.title !== suggestion.suggestedTitle,
+            descriptionModified:
+              !!modifications.description &&
+              modifications.description !== suggestion.suggestedDescription,
+            priorityModified:
+              !!modifications.priority &&
+              modifications.priority !== suggestion.suggestedPriority,
+            dueDateModified:
+              !!modifications.dueDate &&
+              modifications.dueDate?.getTime() !==
+                suggestion.suggestedDueDate?.getTime(),
+            assigneeModified:
+              !!modifications.assigneeId &&
+              modifications.assigneeId !== suggestion.suggestedAssigneeId,
+          }
+        : undefined,
+      createdExternalTaskId: result.externalTaskId,
+      createdExternalTaskKey: result.externalTaskKey,
+      sourceMeetingId: suggestion.sourceMeetingId ?? undefined,
+      assigneeUserId: finalAssigneeId ?? undefined,
+    });
 
     return result;
   }
@@ -72,11 +142,17 @@ export class SuggestionExecutorService {
     }
 
     if (suggestion.status !== 'PENDING') {
-      throw new Error(`Suggestion is not pending (status: ${suggestion.status})`);
+      throw new Error(
+        `Suggestion is not pending (status: ${suggestion.status})`,
+      );
     }
 
     // Record rejection feedback for preference learning
-    await this.recordFeedback(suggestion, { suggestionId: input.suggestionId, userId: input.userId }, 'rejected');
+    await this.recordFeedback(
+      suggestion,
+      { suggestionId: input.suggestionId, userId: input.userId },
+      'rejected',
+    );
 
     await this.drizzle.db
       .update(taskSuggestions)
@@ -98,7 +174,21 @@ export class SuggestionExecutorService {
       { reason: input.reason },
     );
 
-    this.logger.log(`Suggestion ${input.suggestionId} rejected by ${input.userId}`);
+    // Publish context event for graph storage
+    void this.contextPublisher.publishSuggestionReviewed({
+      suggestionId: suggestion.id,
+      organizationId: suggestion.organizationId,
+      userId: input.userId,
+      action: 'rejected',
+      suggestionType: suggestion.type,
+      originalConfidence: suggestion.confidence,
+      rejectionReason: input.reason,
+      sourceMeetingId: suggestion.sourceMeetingId ?? undefined,
+    });
+
+    this.logger.log(
+      `Suggestion ${input.suggestionId} rejected by ${input.userId}`,
+    );
   }
 
   private async execute(
@@ -136,8 +226,14 @@ export class SuggestionExecutorService {
           const created = await provider.createTask({
             title,
             description,
-            priority: input.modifications?.priority ?? suggestion.suggestedPriority ?? undefined,
-            dueDate: input.modifications?.dueDate ?? suggestion.suggestedDueDate ?? undefined,
+            priority:
+              input.modifications?.priority ??
+              suggestion.suggestedPriority ??
+              undefined,
+            dueDate:
+              input.modifications?.dueDate ??
+              suggestion.suggestedDueDate ??
+              undefined,
             projectId: suggestion.targetProjectId ?? undefined,
           });
 
@@ -172,7 +268,8 @@ export class SuggestionExecutorService {
 
           // Apply user modifications
           if (input.modifications) {
-            if (input.modifications.title) updates.title = input.modifications.title;
+            if (input.modifications.title)
+              updates.title = input.modifications.title;
             if (input.modifications.description)
               updates.description = input.modifications.description;
             if (input.modifications.priority)
@@ -276,9 +373,48 @@ export class SuggestionExecutorService {
    * Record feedback for preference learning
    * Tracks what the AI suggested vs what the user actually approved
    */
+  private async createTaskApprovedInboxNotification(
+    userId: string,
+    organizationId: string,
+    externalTaskId: string,
+    externalTaskKey: string,
+    taskTitle: string,
+    providerName: string,
+  ): Promise<void> {
+    try {
+      const content =
+        await this.notificationGenerator.generateTaskUpdateNotification({
+          taskTitle,
+          taskKey: externalTaskKey,
+          action: 'approved',
+          providerName,
+        });
+
+      await this.inboxClient.createAndEmitNotification({
+        userId,
+        organizationId,
+        type: 'TASK_APPROVED',
+        title: content.title,
+        description: content.description,
+        sourceType: 'EXTERNAL_TASK',
+        sourceId: externalTaskId,
+        actionUrl: undefined, // Could link to Linear if we have URL
+      });
+    } catch (error) {
+      this.logger.warn(
+        'Failed to create task approved inbox notification',
+        error,
+      );
+    }
+  }
+
   private async recordFeedback(
     suggestion: typeof taskSuggestions.$inferSelect,
-    input: { suggestionId: string; userId: string; modifications?: ApproveSuggestionInput['modifications'] },
+    input: {
+      suggestionId: string;
+      userId: string;
+      modifications?: ApproveSuggestionInput['modifications'];
+    },
     action: 'approved' | 'rejected',
   ): Promise<void> {
     try {
@@ -286,22 +422,32 @@ export class SuggestionExecutorService {
 
       // Determine final values (either modified or original)
       const finalTitle = modifications?.title ?? suggestion.suggestedTitle;
-      const finalDescription = modifications?.description ?? suggestion.suggestedDescription;
-      const finalPriority = modifications?.priority ?? suggestion.suggestedPriority;
-      const finalDueDate = modifications?.dueDate ?? suggestion.suggestedDueDate;
-      const finalAssigneeId = modifications?.assigneeId ?? suggestion.suggestedAssigneeId;
+      const finalDescription =
+        modifications?.description ?? suggestion.suggestedDescription;
+      const finalPriority =
+        modifications?.priority ?? suggestion.suggestedPriority;
+      const finalDueDate =
+        modifications?.dueDate ?? suggestion.suggestedDueDate;
+      const finalAssigneeId =
+        modifications?.assigneeId ?? suggestion.suggestedAssigneeId;
 
       // Calculate diff flags
-      const titleModified = !!modifications?.title && modifications.title !== suggestion.suggestedTitle;
+      const titleModified =
+        !!modifications?.title &&
+        modifications.title !== suggestion.suggestedTitle;
       const descriptionModified =
-        !!modifications?.description && modifications.description !== suggestion.suggestedDescription;
+        !!modifications?.description &&
+        modifications.description !== suggestion.suggestedDescription;
       const priorityModified =
-        !!modifications?.priority && modifications.priority !== suggestion.suggestedPriority;
+        !!modifications?.priority &&
+        modifications.priority !== suggestion.suggestedPriority;
       const dueDateModified =
         !!modifications?.dueDate &&
-        modifications.dueDate?.getTime() !== suggestion.suggestedDueDate?.getTime();
+        modifications.dueDate?.getTime() !==
+          suggestion.suggestedDueDate?.getTime();
       const assigneeModified =
-        !!modifications?.assigneeId && modifications.assigneeId !== suggestion.suggestedAssigneeId;
+        !!modifications?.assigneeId &&
+        modifications.assigneeId !== suggestion.suggestedAssigneeId;
 
       await this.drizzle.db.insert(suggestionFeedback).values({
         suggestionId: input.suggestionId,
@@ -336,7 +482,10 @@ export class SuggestionExecutorService {
 
       this.logger.debug(
         `Recorded feedback for suggestion ${input.suggestionId}: ${action}` +
-          (titleModified || priorityModified || dueDateModified || assigneeModified
+          (titleModified ||
+          priorityModified ||
+          dueDateModified ||
+          assigneeModified
             ? ` (modified: ${[
                 titleModified && 'title',
                 priorityModified && 'priority',
