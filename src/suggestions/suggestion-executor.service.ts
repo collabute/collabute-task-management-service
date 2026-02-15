@@ -9,6 +9,8 @@ import {
 } from '../database/schema';
 import { TaskProviderFactoryService } from '../providers';
 import { ContextPublisherService } from '../context-graph/context-publisher.service';
+import { InboxClient } from '../common';
+import { NotificationGeneratorService } from './notification-generator.service';
 import type {
   ApproveSuggestionInput,
   RejectSuggestionInput,
@@ -23,6 +25,8 @@ export class SuggestionExecutorService {
     private readonly drizzle: DrizzleService,
     private readonly providerFactory: TaskProviderFactoryService,
     private readonly contextPublisher: ContextPublisherService,
+    private readonly inboxClient: InboxClient,
+    private readonly notificationGenerator: NotificationGeneratorService,
   ) {}
 
   async approve(
@@ -55,6 +59,27 @@ export class SuggestionExecutorService {
 
     // Execute the suggestion
     const result = await this.execute(suggestion, input);
+
+    // Create inbox notification (TASK_APPROVED) after successful execution
+    if (
+      result.success &&
+      result.externalTaskId &&
+      result.externalTaskKey &&
+      this.inboxClient.isAvailable()
+    ) {
+      const title =
+        input.modifications?.title ||
+        suggestion.suggestedTitle ||
+        suggestion.title;
+      void this.createTaskApprovedInboxNotification(
+        input.userId,
+        suggestion.organizationId,
+        result.externalTaskId,
+        result.externalTaskKey,
+        title,
+        suggestion.providerType ?? 'LINEAR',
+      );
+    }
 
     // Update final status
     const finalStatus: SuggestionStatus = result.success
@@ -348,6 +373,41 @@ export class SuggestionExecutorService {
    * Record feedback for preference learning
    * Tracks what the AI suggested vs what the user actually approved
    */
+  private async createTaskApprovedInboxNotification(
+    userId: string,
+    organizationId: string,
+    externalTaskId: string,
+    externalTaskKey: string,
+    taskTitle: string,
+    providerName: string,
+  ): Promise<void> {
+    try {
+      const content =
+        await this.notificationGenerator.generateTaskUpdateNotification({
+          taskTitle,
+          taskKey: externalTaskKey,
+          action: 'approved',
+          providerName,
+        });
+
+      await this.inboxClient.createAndEmitNotification({
+        userId,
+        organizationId,
+        type: 'TASK_APPROVED',
+        title: content.title,
+        description: content.description,
+        sourceType: 'EXTERNAL_TASK',
+        sourceId: externalTaskId,
+        actionUrl: undefined, // Could link to Linear if we have URL
+      });
+    } catch (error) {
+      this.logger.warn(
+        'Failed to create task approved inbox notification',
+        error,
+      );
+    }
+  }
+
   private async recordFeedback(
     suggestion: typeof taskSuggestions.$inferSelect,
     input: {

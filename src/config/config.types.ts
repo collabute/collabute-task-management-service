@@ -47,6 +47,7 @@ export const envSchema = z.object({
   APP_URL: optionalUrlString().default('http://localhost:3004'),
   FRONTEND_URL: optionalUrlString().default('http://localhost:3001'),
   API_GATEWAY_URL: optionalUrlString(),
+  MEETING_SERVICE_URL: optionalUrlString(),
 
   // Internal Service Authentication
   INTERNAL_SERVICE_KEY: z.string().optional(),

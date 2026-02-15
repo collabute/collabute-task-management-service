@@ -19,7 +19,9 @@ import { InternalAuthGuard } from '../common/guards';
 import { SuggestionsService } from './suggestions.service';
 import { SuggestionGeneratorService } from './suggestion-generator.service';
 import { SuggestionExecutorService } from './suggestion-executor.service';
+import { NotificationGeneratorService } from './notification-generator.service';
 import { TriageService } from './triage.service';
+import { InboxClient } from '../common';
 import type {
   SuggestionStatus,
   TaskProviderType,
@@ -106,7 +108,9 @@ export class SuggestionsController {
     private readonly suggestionsService: SuggestionsService,
     private readonly generatorService: SuggestionGeneratorService,
     private readonly executorService: SuggestionExecutorService,
+    private readonly notificationGenerator: NotificationGeneratorService,
     private readonly triageService: TriageService,
+    private readonly inboxClient: InboxClient,
   ) {}
 
   @Get()
@@ -192,6 +196,17 @@ export class SuggestionsController {
         suggestionIds,
         body.organizationId,
       );
+
+      // Create inbox notification (SUGGESTION_CREATED)
+      if (this.inboxClient.isAvailable()) {
+        void this.createSuggestionInboxNotification(
+          body.userId,
+          body.organizationId,
+          body.meetingId,
+          suggestionIds,
+          body.transcriptSummary,
+        );
+      }
     }
 
     return {
@@ -244,6 +259,46 @@ export class SuggestionsController {
     );
 
     return { suggestion };
+  }
+
+  private async createSuggestionInboxNotification(
+    userId: string,
+    organizationId: string,
+    meetingId: string,
+    suggestionIds: string[],
+    transcriptSummary: string,
+  ): Promise<void> {
+    try {
+      const suggestions = await Promise.all(
+        suggestionIds.map((id) => this.suggestionsService.getById(id)),
+      );
+      const validSuggestions = suggestions.filter(
+        (s): s is NonNullable<typeof s> => s !== null,
+      );
+      if (validSuggestions.length === 0) return;
+
+      const meetingTitle = transcriptSummary.slice(0, 50).trim() || 'Meeting';
+      const content =
+        await this.notificationGenerator.generateSuggestionNotification({
+          suggestions: validSuggestions,
+          meetingTitle,
+          meetingBrief: transcriptSummary.slice(0, 300),
+        });
+
+      await this.inboxClient.createAndEmitNotification({
+        userId,
+        organizationId,
+        type: 'SUGGESTION_CREATED',
+        title: content.title,
+        description: content.description,
+        sourceType: 'MEETING',
+        sourceId: meetingId,
+        actionUrl: `/meetings/${meetingId}`,
+      });
+    } catch (error) {
+      // Fire-and-forget; don't fail the main flow
+      console.error('Failed to create suggestion inbox notification', error);
+    }
   }
 
   private parseIntParam(

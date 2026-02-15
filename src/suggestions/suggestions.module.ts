@@ -11,7 +11,7 @@ import { AiModule } from '../ai';
 import { ProvidersModule } from '../providers';
 import { LinearModule } from '../linear/linear.module';
 import { ExternalTasksModule } from '../external-tasks/external-tasks.module';
-import { GatewayMemoryClient } from '../common';
+import { GatewayMemoryClient, InboxClient } from '../common';
 
 @Module({
   imports: [AiModule, ProvidersModule, LinearModule, ExternalTasksModule],
@@ -25,6 +25,7 @@ import { GatewayMemoryClient } from '../common';
     PreferenceLearnerService,
     TriageService,
     GatewayMemoryClient,
+    InboxClient,
   ],
   exports: [
     SuggestionsService,

@@ -5,6 +5,7 @@ import {
   Logger,
   NotFoundException,
 } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import { eq, and, desc, sql, gte, or, isNotNull } from 'drizzle-orm';
 import { DrizzleService } from '../database';
 import {
@@ -44,6 +45,14 @@ export interface SyncResult {
 
 /** Buffer before actual expiry to avoid race conditions */
 const TOKEN_EXPIRY_BUFFER_MS = 5 * 60 * 1000;
+const LINEAR_TOKEN_URL = 'https://api.linear.app/oauth/token';
+const LINEAR_RECONNECT_REQUIRED_CODE = 'LINEAR_RECONNECT_REQUIRED';
+
+interface LinearTokenRefreshResponse {
+  access_token?: string;
+  refresh_token?: string;
+  expires_in?: number;
+}
 
 @Injectable()
 export class ExternalTasksService {
@@ -55,6 +64,7 @@ export class ExternalTasksService {
     private readonly tokenEncryption: TokenEncryptionService,
     private readonly gatewayMemory: GatewayMemoryClient,
     private readonly autoAssignService: AutoAssignService,
+    private readonly configService: ConfigService,
   ) {}
 
   /** Validate that a stored token has not expired */
@@ -68,30 +78,138 @@ export class ExternalTasksService {
     connection: TaskProviderConnection,
     organizationId: string,
   ) {
+    let resolvedConnection = connection;
+
     if (!this.isTokenValid(connection.tokenExpiresAt)) {
       this.logger.warn(
         `Token expired for ${connection.providerType} connection in org ${organizationId}`,
       );
-      throw new BadRequestException(
-        `${connection.providerType} access token expired. Please reconnect your workspace.`,
-      );
+      if (connection.providerType === 'LINEAR') {
+        resolvedConnection = await this.refreshLinearConnection(
+          connection,
+          organizationId,
+        );
+      } else {
+        throw new BadRequestException(
+          `${connection.providerType} access token expired. Please reconnect your workspace.`,
+        );
+      }
     }
 
-    const decryptedToken = this.tokenEncryption.decrypt(connection.accessToken);
+    const decryptedToken = this.tokenEncryption.decrypt(
+      resolvedConnection.accessToken,
+    );
     const config: ProviderConnectionConfig = {
       organizationId,
-      connectionId: connection.id,
+      connectionId: resolvedConnection.id,
       accessToken: decryptedToken,
-      refreshToken: connection.refreshToken
-        ? this.tokenEncryption.decrypt(connection.refreshToken)
+      refreshToken: resolvedConnection.refreshToken
+        ? this.tokenEncryption.decrypt(resolvedConnection.refreshToken)
         : undefined,
-      tokenExpiresAt: connection.tokenExpiresAt ?? undefined,
+      tokenExpiresAt: resolvedConnection.tokenExpiresAt ?? undefined,
     };
 
     return this.providerFactory.getProvider(
-      connection.providerType as TaskProviderType,
+      resolvedConnection.providerType as TaskProviderType,
       config,
     );
+  }
+
+  private buildReconnectRequiredException(providerType: string) {
+    return new BadRequestException({
+      code: LINEAR_RECONNECT_REQUIRED_CODE,
+      message: `${providerType} access token expired. Please reconnect your workspace.`,
+    });
+  }
+
+  private async refreshLinearConnection(
+    connection: TaskProviderConnection,
+    organizationId: string,
+  ): Promise<TaskProviderConnection> {
+    if (!connection.refreshToken) {
+      throw this.buildReconnectRequiredException(connection.providerType);
+    }
+
+    const clientId = this.configService.get<string>('LINEAR_CLIENT_ID');
+    const clientSecret = this.configService.get<string>('LINEAR_CLIENT_SECRET');
+    if (!clientId || !clientSecret) {
+      this.logger.error(
+        `Missing LINEAR_CLIENT_ID/LINEAR_CLIENT_SECRET; cannot refresh token for org ${organizationId}`,
+      );
+      throw this.buildReconnectRequiredException(connection.providerType);
+    }
+
+    try {
+      const decryptedRefreshToken = this.tokenEncryption.decrypt(
+        connection.refreshToken,
+      );
+
+      const response = await fetch(LINEAR_TOKEN_URL, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({
+          client_id: clientId,
+          client_secret: clientSecret,
+          grant_type: 'refresh_token',
+          refresh_token: decryptedRefreshToken,
+        }),
+      });
+
+      if (!response.ok) {
+        const errorBody = await response.text().catch(() => '');
+        this.logger.warn(
+          `Linear token refresh failed for org ${organizationId}: ${response.status} ${errorBody}`,
+        );
+        throw this.buildReconnectRequiredException(connection.providerType);
+      }
+
+      const tokenData = (await response.json()) as LinearTokenRefreshResponse;
+      if (!tokenData.access_token) {
+        this.logger.warn(
+          `Linear token refresh returned no access token for org ${organizationId}`,
+        );
+        throw this.buildReconnectRequiredException(connection.providerType);
+      }
+
+      const encryptedAccessToken = this.tokenEncryption.encrypt(
+        tokenData.access_token,
+      );
+      const encryptedRefreshToken = tokenData.refresh_token
+        ? this.tokenEncryption.encrypt(tokenData.refresh_token)
+        : connection.refreshToken;
+      const tokenExpiresAt = tokenData.expires_in
+        ? new Date(Date.now() + tokenData.expires_in * 1000)
+        : null;
+
+      const [updatedConnection] = await this.drizzle.db
+        .update(taskProviderConnections)
+        .set({
+          accessToken: encryptedAccessToken,
+          refreshToken: encryptedRefreshToken,
+          tokenExpiresAt,
+        })
+        .where(eq(taskProviderConnections.id, connection.id))
+        .returning();
+
+      if (!updatedConnection) {
+        throw this.buildReconnectRequiredException(connection.providerType);
+      }
+
+      this.logger.log(
+        `Refreshed Linear access token for org ${organizationId}`,
+      );
+      return updatedConnection;
+    } catch (error) {
+      if (error instanceof BadRequestException) {
+        throw error;
+      }
+      this.logger.error(
+        `Failed to refresh Linear token for org ${organizationId}: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      );
+      throw this.buildReconnectRequiredException(connection.providerType);
+    }
   }
 
   /**
