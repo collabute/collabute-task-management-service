@@ -1,5 +1,5 @@
 import { Injectable, Logger } from '@nestjs/common';
-import { eq } from 'drizzle-orm';
+import { eq, and } from 'drizzle-orm';
 import { generateText, Output } from 'ai';
 import { z } from 'zod';
 import { VercelAiService, LangfuseService } from '../ai';
@@ -8,6 +8,7 @@ import {
   taskSuggestions,
   suggestionAuditLog,
   linearWorkspaces,
+  taskProviderConnections,
 } from '../database/schema';
 import type {
   GenerateSuggestionsInput,
@@ -370,14 +371,42 @@ export class SuggestionGeneratorService {
   }
 
   /**
-   * Enrich the input with Linear team members and existing tasks if not provided
+   * Enrich the input with Linear team members and existing tasks if not provided.
+   * Also resolves providerType and connectionId when missing (e.g. from meeting-service).
    */
   private async enrichInputWithLinearContext(
     input: GenerateSuggestionsInput,
   ): Promise<GenerateSuggestionsInput> {
-    // Skip if already provided
-    if (input.linearTeamMembers?.length && input.existingTasks?.length) {
-      return input;
+    const enriched = { ...input };
+
+    // Resolve providerType and connectionId when missing - use org's Linear connection
+    if (!enriched.providerType || !enriched.connectionId) {
+      const [connection] = await this.drizzle.db
+        .select({
+          id: taskProviderConnections.id,
+          providerType: taskProviderConnections.providerType,
+          defaultProjectId: taskProviderConnections.defaultProjectId,
+        })
+        .from(taskProviderConnections)
+        .where(
+          and(
+            eq(taskProviderConnections.organizationId, input.organizationId),
+            eq(taskProviderConnections.providerType, 'LINEAR'),
+          ),
+        )
+        .limit(1);
+
+      if (connection?.providerType === 'LINEAR') {
+        enriched.providerType = 'LINEAR';
+        enriched.connectionId = connection.id;
+        enriched.targetProjectId =
+          enriched.targetProjectId ?? connection.defaultProjectId ?? undefined;
+      }
+    }
+
+    // Skip team/task fetch if already provided
+    if (enriched.linearTeamMembers?.length && enriched.existingTasks?.length) {
+      return enriched;
     }
 
     try {
@@ -394,10 +423,8 @@ export class SuggestionGeneratorService {
         this.logger.debug(
           `No Linear workspace or default team for org ${input.organizationId}`,
         );
-        return input;
+        return enriched;
       }
-
-      const enriched = { ...input };
 
       // Fetch Linear team members if not provided
       if (!input.linearTeamMembers?.length) {
@@ -460,7 +487,7 @@ export class SuggestionGeneratorService {
       this.logger.warn(
         `Failed to enrich input with Linear context: ${error instanceof Error ? error.message : 'Unknown'}`,
       );
-      return input;
+      return enriched;
     }
   }
 
