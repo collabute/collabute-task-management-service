@@ -33,6 +33,8 @@ export interface NormalizedTask {
   // User mappings
   assigneeUserId: string | null; // Platform user ID (if mapped)
   assigneeExternalId: string | null; // Provider user ID
+  assigneeName: string | null; // Display name from provider
+  assigneeAvatarUrl: string | null; // Avatar URL from provider
   reporterExternalId: string | null;
 
   dueDate: Date | null;

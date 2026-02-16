@@ -44,15 +44,15 @@ The Task Management Service handles bidirectional synchronization between Collab
 
 ## Tech Stack
 
-| Component | Technology |
-|-----------|------------|
-| Framework | NestJS 11 |
-| Runtime | Node.js / Bun |
-| Database | PostgreSQL + Drizzle ORM |
-| Validation | Zod v4 |
-| Cache | Redis (ioredis) |
-| Events | Inngest |
-| Package Manager | Bun |
+| Component       | Technology               |
+| --------------- | ------------------------ |
+| Framework       | NestJS 11                |
+| Runtime         | Node.js / Bun            |
+| Database        | PostgreSQL + Drizzle ORM |
+| Validation      | Zod v4                   |
+| Cache           | Redis (ioredis)          |
+| Events          | Inngest                  |
+| Package Manager | Bun                      |
 
 ## Project Structure
 
@@ -130,61 +130,65 @@ src/
 ### Owned Tables (managed by this service)
 
 #### `linear_workspaces`
+
 Stores Linear workspace connections per organization.
 
-| Column | Type | Description |
-|--------|------|-------------|
-| id | text | Primary key (CUID2) |
-| linear_organization_id | text | Linear org ID |
-| linear_organization_name | text | Linear org name |
-| access_token | text | Encrypted OAuth token |
-| refresh_token | text | Encrypted refresh token |
-| token_expires_at | timestamp | Token expiration |
-| default_team_id | text | Default team for issue creation |
-| default_team_name | text | Default team name |
-| installer_user_id | text | User who installed |
-| organization_id | text | Platform org ID (unique) |
-| created_at | timestamp | Creation time |
-| updated_at | timestamp | Last update |
+| Column                   | Type      | Description                     |
+| ------------------------ | --------- | ------------------------------- |
+| id                       | text      | Primary key (CUID2)             |
+| linear_organization_id   | text      | Linear org ID                   |
+| linear_organization_name | text      | Linear org name                 |
+| access_token             | text      | Encrypted OAuth token           |
+| refresh_token            | text      | Encrypted refresh token         |
+| token_expires_at         | timestamp | Token expiration                |
+| default_team_id          | text      | Default team for issue creation |
+| default_team_name        | text      | Default team name               |
+| installer_user_id        | text      | User who installed              |
+| organization_id          | text      | Platform org ID (unique)        |
+| created_at               | timestamp | Creation time                   |
+| updated_at               | timestamp | Last update                     |
 
 #### `linear_identities`
+
 Maps platform users to Linear users.
 
-| Column | Type | Description |
-|--------|------|-------------|
-| id | text | Primary key (CUID2) |
-| linear_user_id | text | Linear user ID |
-| linear_email | text | Linear user email |
+| Column              | Type | Description         |
+| ------------------- | ---- | ------------------- |
+| id                  | text | Primary key (CUID2) |
+| linear_user_id      | text | Linear user ID      |
+| linear_email        | text | Linear user email   |
 | linear_display_name | text | Linear display name |
-| user_id | text | Platform user ID |
-| workspace_id | text | Linear workspace ID |
+| user_id             | text | Platform user ID    |
+| workspace_id        | text | Linear workspace ID |
 
 #### `linear_teams`
+
 Cached Linear teams for workspaces.
 
-| Column | Type | Description |
-|--------|------|-------------|
-| id | text | Primary key (CUID2) |
-| linear_team_id | text | Linear team ID |
-| linear_team_name | text | Team name |
-| linear_team_key | text | Team key (e.g., "ENG") |
-| workspace_id | text | Linear workspace ID |
+| Column           | Type | Description            |
+| ---------------- | ---- | ---------------------- |
+| id               | text | Primary key (CUID2)    |
+| linear_team_id   | text | Linear team ID         |
+| linear_team_name | text | Team name              |
+| linear_team_key  | text | Team key (e.g., "ENG") |
+| workspace_id     | text | Linear workspace ID    |
 
 #### `task_linear_issues`
+
 Tracks task → Linear issue sync status.
 
-| Column | Type | Description |
-|--------|------|-------------|
-| id | text | Primary key (CUID2) |
-| linear_issue_id | text | Linear issue ID |
-| linear_issue_key | text | Issue key (e.g., "ENG-123") |
-| linear_issue_url | text | Issue URL |
-| sync_status | enum | PENDING, SYNCED, FAILED |
-| sync_attempts | integer | Number of sync attempts |
-| last_synced_at | timestamp | Last successful sync |
-| sync_error | text | Last error message |
-| task_id | text | Platform task ID (unique) |
-| workspace_id | text | Linear workspace ID |
+| Column           | Type      | Description                 |
+| ---------------- | --------- | --------------------------- |
+| id               | text      | Primary key (CUID2)         |
+| linear_issue_id  | text      | Linear issue ID             |
+| linear_issue_key | text      | Issue key (e.g., "ENG-123") |
+| linear_issue_url | text      | Issue URL                   |
+| sync_status      | enum      | PENDING, SYNCED, FAILED     |
+| sync_attempts    | integer   | Number of sync attempts     |
+| last_synced_at   | timestamp | Last successful sync        |
+| sync_error       | text      | Last error message          |
+| task_id          | text      | Platform task ID (unique)   |
+| workspace_id     | text      | Linear workspace ID         |
 
 ### Reference Tables (read-only, owned by other services)
 
@@ -198,69 +202,69 @@ Tracks task → Linear issue sync status.
 
 ### Linear OAuth
 
-| Method | Endpoint | Description |
-|--------|----------|-------------|
-| GET | `/api/linear/oauth/install` | Initiate OAuth flow |
-| GET | `/api/linear/oauth/callback` | OAuth callback (public) |
-| GET | `/api/linear/status` | Get workspace connection status |
-| POST | `/api/linear/disconnect` | Disconnect Linear workspace |
+| Method | Endpoint                     | Description                     |
+| ------ | ---------------------------- | ------------------------------- |
+| GET    | `/api/linear/oauth/install`  | Initiate OAuth flow             |
+| GET    | `/api/linear/oauth/callback` | OAuth callback (public)         |
+| GET    | `/api/linear/status`         | Get workspace connection status |
+| POST   | `/api/linear/disconnect`     | Disconnect Linear workspace     |
 
 ### Teams
 
-| Method | Endpoint | Description |
-|--------|----------|-------------|
-| GET | `/api/linear/teams` | List Linear teams |
-| POST | `/api/linear/teams/sync` | Sync teams from Linear |
-| POST | `/api/linear/teams/default` | Set default team |
+| Method | Endpoint                    | Description            |
+| ------ | --------------------------- | ---------------------- |
+| GET    | `/api/linear/teams`         | List Linear teams      |
+| POST   | `/api/linear/teams/sync`    | Sync teams from Linear |
+| POST   | `/api/linear/teams/default` | Set default team       |
 
 ### Users
 
-| Method | Endpoint | Description |
-|--------|----------|-------------|
-| POST | `/api/linear/sync-users` | Sync and match Linear users |
+| Method | Endpoint                 | Description                 |
+| ------ | ------------------------ | --------------------------- |
+| POST   | `/api/linear/sync-users` | Sync and match Linear users |
 
 ### Task Sync
 
-| Method | Endpoint | Description |
-|--------|----------|-------------|
-| POST | `/api/tasks/:taskId/linear/sync` | Sync task to Linear issue |
-| GET | `/api/tasks/:taskId/linear/status` | Get sync status |
-| POST | `/api/tasks/:taskId/linear/retry` | Retry failed sync |
+| Method | Endpoint                           | Description               |
+| ------ | ---------------------------------- | ------------------------- |
+| POST   | `/api/tasks/:taskId/linear/sync`   | Sync task to Linear issue |
+| GET    | `/api/tasks/:taskId/linear/status` | Get sync status           |
+| POST   | `/api/tasks/:taskId/linear/retry`  | Retry failed sync         |
 
 ### Health
 
-| Method | Endpoint | Description |
-|--------|----------|-------------|
-| GET | `/health` | Health check (public) |
-| GET | `/ready` | Readiness check (public) |
+| Method | Endpoint  | Description              |
+| ------ | --------- | ------------------------ |
+| GET    | `/health` | Health check (public)    |
+| GET    | `/ready`  | Readiness check (public) |
 
 ## Authentication
 
 This service uses **internal authentication** via HTTP headers set by the API Gateway:
 
-| Header | Description |
-|--------|-------------|
-| `x-user-id` | Authenticated user ID |
+| Header              | Description                   |
+| ------------------- | ----------------------------- |
+| `x-user-id`         | Authenticated user ID         |
 | `x-organization-id` | User's active organization ID |
 
 Endpoints marked with `@Public()` bypass authentication (OAuth callbacks, health checks).
 
 ## Environment Variables
 
-| Variable | Required | Default | Description |
-|----------|----------|---------|-------------|
-| `PORT` | No | 3004 | Server port |
-| `NODE_ENV` | No | development | Environment |
-| `DATABASE_URL` | Yes | - | PostgreSQL connection string |
-| `REDIS_URL` | Yes | - | Redis connection string |
-| `ENCRYPTION_KEY` | Yes | - | 32+ char encryption key for tokens |
-| `LINEAR_CLIENT_ID` | No | - | Linear OAuth client ID |
-| `LINEAR_CLIENT_SECRET` | No | - | Linear OAuth client secret |
-| `APP_URL` | No | http://localhost:3004 | Service URL |
-| `FRONTEND_URL` | No | http://localhost:3001 | Frontend URL for redirects |
-| `CORS_ORIGINS` | No | http://localhost:3000 | Allowed CORS origins |
-| `INNGEST_EVENT_KEY` | No | - | Inngest event key |
-| `INNGEST_SIGNING_KEY` | No | - | Inngest signing key |
+| Variable               | Required | Default               | Description                        |
+| ---------------------- | -------- | --------------------- | ---------------------------------- |
+| `PORT`                 | No       | 3004                  | Server port                        |
+| `NODE_ENV`             | No       | development           | Environment                        |
+| `DATABASE_URL`         | Yes      | -                     | PostgreSQL connection string       |
+| `REDIS_URL`            | Yes      | -                     | Redis connection string            |
+| `ENCRYPTION_KEY`       | Yes      | -                     | 32+ char encryption key for tokens |
+| `LINEAR_CLIENT_ID`     | No       | -                     | Linear OAuth client ID             |
+| `LINEAR_CLIENT_SECRET` | No       | -                     | Linear OAuth client secret         |
+| `APP_URL`              | No       | http://localhost:3004 | Service URL                        |
+| `FRONTEND_URL`         | No       | http://localhost:3001 | Frontend URL for redirects         |
+| `CORS_ORIGINS`         | No       | http://localhost:3000 | Allowed CORS origins               |
+| `INNGEST_EVENT_KEY`    | No       | -                     | Inngest event key                  |
+| `INNGEST_SIGNING_KEY`  | No       | -                     | Inngest signing key                |
 
 ## Getting Started
 
@@ -324,6 +328,7 @@ bun run test
    - Copy Client ID and Client Secret
 
 2. **Configure Environment**
+
    ```env
    LINEAR_CLIENT_ID=your_client_id
    LINEAR_CLIENT_SECRET=your_client_secret
@@ -335,6 +340,7 @@ bun run test
    - Redirected back with workspace connected
 
 4. **Set Default Team**
+
    ```bash
    # List teams
    GET /api/linear/teams
@@ -391,6 +397,7 @@ bun run test
 ### Token Refresh
 
 Linear access tokens don't expire (no refresh needed), but the service handles:
+
 - Token revocation detection (401 responses)
 - Automatic cache invalidation
 - User-friendly reconnection prompts
@@ -399,8 +406,8 @@ Linear access tokens don't expire (no refresh needed), but the service handles:
 
 ### Emitted Events
 
-| Event | Description |
-|-------|-------------|
+| Event                                 | Description                             |
+| ------------------------------------- | --------------------------------------- |
 | `task-management/linear-issue.synced` | Emitted when a task is synced to Linear |
 
 ### Event Payload
@@ -435,6 +442,7 @@ src/
 ```
 
 Each integration follows the same pattern:
+
 - `{tool}.types.ts` - Type definitions
 - `{tool}-oauth.service.ts` - OAuth handling
 - `{tool}-api.service.ts` - API client
@@ -466,6 +474,7 @@ CMD ["bun", "run", "start:prod"]
 ### Environment
 
 Ensure all required environment variables are set in production:
+
 - Use a strong `ENCRYPTION_KEY` (32+ random characters)
 - Set proper `CORS_ORIGINS` for your domains
 - Configure `INNGEST_*` keys for production Inngest

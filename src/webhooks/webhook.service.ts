@@ -47,13 +47,18 @@ export class WebhookService {
     signature: string,
     payload: LinearWebhookPayload,
   ): Promise<{ processed: boolean; eventType: string }> {
-    this.logger.log(`Received Linear webhook: ${payload.type}/${payload.action}`);
+    this.logger.log(
+      `Received Linear webhook: ${payload.type}/${payload.action}`,
+    );
 
     // Find connection by webhook ID or organization ID
     const connection = await this.findLinearConnection(payload);
     if (!connection) {
       this.logger.warn('No matching Linear connection found for webhook');
-      return { processed: false, eventType: `${payload.type}/${payload.action}` };
+      return {
+        processed: false,
+        eventType: `${payload.type}/${payload.action}`,
+      };
     }
 
     // Verify signature if webhook secret is configured
@@ -123,6 +128,15 @@ export class WebhookService {
       default:
         this.logger.debug(`Ignoring Issue action: ${payload.action}`);
     }
+
+    // Trigger debounced full sync to backfill assignee name/avatar data
+    if (payload.action === 'create' || payload.action === 'update') {
+      await this.inngestService.emitExternalTaskSyncDebounced({
+        organizationId: connection.organizationId,
+        providerType: 'LINEAR',
+        fullSync: false,
+      });
+    }
   }
 
   private async handleIssueCreated(
@@ -135,7 +149,9 @@ export class WebhookService {
     );
 
     if (existing) {
-      this.logger.debug(`Issue ${issueData.identifier} already cached, updating`);
+      this.logger.debug(
+        `Issue ${issueData.identifier} already cached, updating`,
+      );
       await this.updateCachedTask(existing.id, issueData);
       return;
     }
@@ -316,7 +332,9 @@ export class WebhookService {
             })
             .where(eq(taskProviderConnections.id, connection.id));
 
-          this.logger.log(`Updated default project name to ${projectData.name}`);
+          this.logger.log(
+            `Updated default project name to ${projectData.name}`,
+          );
         }
         break;
 
@@ -497,7 +515,9 @@ export class WebhookService {
         status: this.mapLinearStatus(issueData),
         priority: mapPriorityFromLinear((issueData.priority as number) ?? 0),
         assigneeExternalId: (issueData.assigneeId as string) ?? null,
-        dueDate: issueData.dueDate ? new Date(issueData.dueDate as string) : null,
+        dueDate: issueData.dueDate
+          ? new Date(issueData.dueDate as string)
+          : null,
         externalUpdatedAt: new Date(issueData.updatedAt as string),
         lastSyncedAt: new Date(),
       })

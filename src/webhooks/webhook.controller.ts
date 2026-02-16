@@ -12,6 +12,17 @@ import type { Request } from 'express';
 import { Public } from '../common';
 import { WebhookService } from './webhook.service';
 
+interface LinearWebhookPayload {
+  action: string;
+  type: string;
+  data: Record<string, unknown>;
+  createdAt: string;
+  organizationId?: string;
+  webhookId?: string;
+  userId?: string;
+  appUserId?: string;
+}
+
 @Controller('webhooks')
 export class WebhookController {
   constructor(private readonly webhookService: WebhookService) {}
@@ -25,7 +36,7 @@ export class WebhookController {
   @HttpCode(HttpStatus.OK)
   async handleLinearWebhook(
     @Headers('linear-signature') signature: string,
-    @Body() payload: unknown,
+    @Body() payload: LinearWebhookPayload,
     @Req() req: RawBodyRequest<Request>,
   ): Promise<{ received: boolean }> {
     // Get raw body for signature verification
@@ -34,7 +45,7 @@ export class WebhookController {
     await this.webhookService.processLinearWebhook(
       rawBody,
       signature ?? '',
-      payload as any,
+      payload,
     );
 
     return { received: true };

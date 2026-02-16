@@ -189,6 +189,12 @@ export interface SuggestionWithDetails {
   relatedExternalTaskIds: string[] | null;
   relatedExternalTaskKeys: string[] | null;
   inferredLabels: InferredLabel[] | null;
+
+  // Phase 2: Triage metadata
+  triageTier: 'critical' | 'should-do' | 'nice-to-have' | null;
+  triageReason: string | null;
+  triageScore: number | null;
+  triagedAt: Date | null;
 }
 
 // Feedback record for preference learning (Phase 3)

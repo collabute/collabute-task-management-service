@@ -32,7 +32,7 @@ interface LinearIssue {
   url: string;
   priority: number;
   state: { id: string; name: string };
-  assignee?: { id: string; name: string; email: string };
+  assignee?: { id: string; name: string; email: string; avatarUrl?: string };
   dueDate?: string;
   createdAt: string;
   updatedAt: string;
@@ -72,7 +72,9 @@ export class LinearTaskProvider implements TaskProvider {
     }
     const token = this.config.accessToken;
     // Log first 10 chars to verify token format (should start with lin_api_ or similar)
-    this.logger.debug(`Using token starting with: ${token.substring(0, 10)}...`);
+    this.logger.debug(
+      `Using token starting with: ${token.substring(0, 10)}...`,
+    );
     return token;
   }
 
@@ -91,8 +93,17 @@ export class LinearTaskProvider implements TaskProvider {
 
     if (!response.ok) {
       const errorBody = await response.text();
-      this.logger.error(`Linear API request failed: ${response.status} - ${errorBody}`);
-      throw new Error(`Linear API request failed: ${response.status} - ${errorBody}`);
+      this.logger.error(
+        `Linear API request failed: ${response.status} - ${errorBody}`,
+      );
+      if (response.status === 401) {
+        throw new Error(
+          'Linear access token is invalid or expired. Please reconnect your Linear workspace.',
+        );
+      }
+      throw new Error(
+        `Linear API request failed: ${response.status} - ${errorBody}`,
+      );
     }
 
     const result = (await response.json()) as {
@@ -125,6 +136,8 @@ export class LinearTaskProvider implements TaskProvider {
       priority: mapPriorityFromLinear(issue.priority),
       assigneeUserId: null, // Mapped by caller
       assigneeExternalId: issue.assignee?.id ?? null,
+      assigneeName: issue.assignee?.name ?? null,
+      assigneeAvatarUrl: issue.assignee?.avatarUrl ?? null,
       reporterExternalId: null,
       dueDate: issue.dueDate ? new Date(issue.dueDate) : null,
       providerMetadata: {
@@ -146,7 +159,7 @@ export class LinearTaskProvider implements TaskProvider {
           issue {
             id identifier title description url priority
             state { id name }
-            assignee { id name email }
+            assignee { id name email avatarUrl }
             dueDate createdAt updatedAt
           }
         }
@@ -193,7 +206,7 @@ export class LinearTaskProvider implements TaskProvider {
           issue {
             id identifier title description url priority
             state { id name }
-            assignee { id name email }
+            assignee { id name email avatarUrl }
             dueDate createdAt updatedAt
           }
         }
@@ -251,7 +264,7 @@ export class LinearTaskProvider implements TaskProvider {
         issue(id: $id) {
           id identifier title description url priority
           state { id name }
-          assignee { id name email }
+          assignee { id name email avatarUrl }
           dueDate createdAt updatedAt
         }
       }
@@ -282,7 +295,7 @@ export class LinearTaskProvider implements TaskProvider {
           nodes {
             id identifier title description url priority
             state { id name }
-            assignee { id name email }
+            assignee { id name email avatarUrl }
             dueDate createdAt updatedAt
           }
         }
@@ -300,7 +313,9 @@ export class LinearTaskProvider implements TaskProvider {
       after: options.cursor,
     });
 
-    const items = data.issues.nodes.map((issue) => this.toNormalizedTask(issue));
+    const items = data.issues.nodes.map((issue) =>
+      this.toNormalizedTask(issue),
+    );
 
     // Filter by status if specified
     const filtered = options.statuses?.length
@@ -324,7 +339,7 @@ export class LinearTaskProvider implements TaskProvider {
           nodes {
             id identifier title description url priority
             state { id name }
-            assignee { id name email }
+            assignee { id name email avatarUrl }
             dueDate createdAt updatedAt
           }
         }
@@ -341,9 +356,12 @@ export class LinearTaskProvider implements TaskProvider {
     return data.issueSearch.nodes.map((issue) => this.toNormalizedTask(issue));
   }
 
-  async getTasksSince(since: Date, projectId?: string): Promise<NormalizedTask[]> {
+  async getTasksSince(
+    since: Date,
+    projectId?: string,
+  ): Promise<NormalizedTask[]> {
     const query = `
-      query($teamId: ID, $since: DateTime!) {
+      query($teamId: ID, $since: DateTimeOrDuration!) {
         issues(
           filter: {
             team: { id: { eq: $teamId } }
@@ -355,7 +373,7 @@ export class LinearTaskProvider implements TaskProvider {
           nodes {
             id identifier title description url priority
             state { id name }
-            assignee { id name email }
+            assignee { id name email avatarUrl }
             dueDate createdAt updatedAt
           }
         }
@@ -375,7 +393,7 @@ export class LinearTaskProvider implements TaskProvider {
   async getUsers(projectId?: string): Promise<ProviderUser[]> {
     const query = projectId
       ? `
-        query($teamId: ID!) {
+        query($teamId: String!) {
           team(id: $teamId) {
             members { nodes { id name email displayName avatarUrl active } }
           }
@@ -483,7 +501,9 @@ export class LinearTaskProvider implements TaskProvider {
     return mapPriorityToLinear(priority);
   }
 
-  mapPriorityFromProvider(providerPriority: number | string): NormalizedTaskPriority {
+  mapPriorityFromProvider(
+    providerPriority: number | string,
+  ): NormalizedTaskPriority {
     const numPriority =
       typeof providerPriority === 'string'
         ? parseInt(providerPriority, 10)

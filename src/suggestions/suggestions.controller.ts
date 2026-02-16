@@ -9,12 +9,24 @@ import {
   HttpCode,
   HttpStatus,
   UseGuards,
+  BadRequestException,
 } from '@nestjs/common';
+import {
+  CurrentUser,
+  type RequestUser,
+} from '../common/decorators/current-user.decorator';
 import { InternalAuthGuard } from '../common/guards';
 import { SuggestionsService } from './suggestions.service';
 import { SuggestionGeneratorService } from './suggestion-generator.service';
 import { SuggestionExecutorService } from './suggestion-executor.service';
-import type { SuggestionStatus, TaskProviderType, NormalizedTaskPriority } from '../database/schema';
+import { NotificationGeneratorService } from './notification-generator.service';
+import { TriageService } from './triage.service';
+import { InboxClient } from '../common';
+import type {
+  SuggestionStatus,
+  TaskProviderType,
+  NormalizedTaskPriority,
+} from '../database/schema';
 
 interface ListSuggestionsQuery {
   userId?: string;
@@ -96,20 +108,29 @@ export class SuggestionsController {
     private readonly suggestionsService: SuggestionsService,
     private readonly generatorService: SuggestionGeneratorService,
     private readonly executorService: SuggestionExecutorService,
+    private readonly notificationGenerator: NotificationGeneratorService,
+    private readonly triageService: TriageService,
+    private readonly inboxClient: InboxClient,
   ) {}
 
   @Get()
   async list(
-    @Query('organizationId') organizationId: string,
-    @Query() query: ListSuggestionsQuery,
+    @CurrentUser() user: RequestUser | undefined,
+    @Query('organizationId') organizationId?: string,
+    @Query() query: ListSuggestionsQuery = {},
   ) {
+    const resolvedOrganizationId = user?.organizationId ?? organizationId;
+    if (!resolvedOrganizationId) {
+      throw new BadRequestException('Missing organization context');
+    }
+
     const suggestions = await this.suggestionsService.list({
-      organizationId,
+      organizationId: resolvedOrganizationId,
       userId: query.userId,
       status: query.status,
       meetingId: query.meetingId,
-      limit: query.limit ? parseInt(query.limit, 10) : undefined,
-      offset: query.offset ? parseInt(query.offset, 10) : undefined,
+      limit: this.parseIntParam(query.limit, 'limit'),
+      offset: this.parseIntParam(query.offset, 'offset'),
     });
 
     return { suggestions };
@@ -117,11 +138,17 @@ export class SuggestionsController {
 
   @Get('pending-count')
   async getPendingCount(
-    @Query('organizationId') organizationId: string,
+    @CurrentUser() user: RequestUser | undefined,
+    @Query('organizationId') organizationId?: string,
     @Query('userId') userId?: string,
   ) {
+    const resolvedOrganizationId = user?.organizationId ?? organizationId;
+    if (!resolvedOrganizationId) {
+      throw new BadRequestException('Missing organization context');
+    }
+
     const count = await this.suggestionsService.getPendingCount(
-      organizationId,
+      resolvedOrganizationId,
       userId,
     );
     return { count };
@@ -155,9 +182,32 @@ export class SuggestionsController {
       linearTeamMembers: body.linearTeamMembers,
       transcriptSegments: body.transcriptSegments,
       existingTasks: body.existingTasks,
-      meetingStartTime: body.meetingStartTime ? new Date(body.meetingStartTime) : undefined,
-      sprintEndDate: body.sprintEndDate ? new Date(body.sprintEndDate) : undefined,
+      meetingStartTime: body.meetingStartTime
+        ? new Date(body.meetingStartTime)
+        : undefined,
+      sprintEndDate: body.sprintEndDate
+        ? new Date(body.sprintEndDate)
+        : undefined,
     });
+
+    // Fire-and-forget triage after generation
+    if (suggestionIds.length > 0) {
+      void this.triageService.triageSuggestions(
+        suggestionIds,
+        body.organizationId,
+      );
+
+      // Create inbox notification (SUGGESTION_CREATED)
+      if (this.inboxClient.isAvailable()) {
+        void this.createSuggestionInboxNotification(
+          body.userId,
+          body.organizationId,
+          body.meetingId,
+          suggestionIds,
+          body.transcriptSummary,
+        );
+      }
+    }
 
     return {
       success: true,
@@ -168,10 +218,7 @@ export class SuggestionsController {
 
   @Post(':id/approve')
   @HttpCode(HttpStatus.OK)
-  async approve(
-    @Param('id') id: string,
-    @Body() body: ApproveSuggestionBody,
-  ) {
+  async approve(@Param('id') id: string, @Body() body: ApproveSuggestionBody) {
     const result = await this.executorService.approve({
       suggestionId: id,
       userId: body.userId,
@@ -190,10 +237,7 @@ export class SuggestionsController {
 
   @Post(':id/reject')
   @HttpCode(HttpStatus.OK)
-  async reject(
-    @Param('id') id: string,
-    @Body() body: RejectSuggestionBody,
-  ) {
+  async reject(@Param('id') id: string, @Body() body: RejectSuggestionBody) {
     await this.executorService.reject({
       suggestionId: id,
       userId: body.userId,
@@ -215,5 +259,57 @@ export class SuggestionsController {
     );
 
     return { suggestion };
+  }
+
+  private async createSuggestionInboxNotification(
+    userId: string,
+    organizationId: string,
+    meetingId: string,
+    suggestionIds: string[],
+    transcriptSummary: string,
+  ): Promise<void> {
+    try {
+      const suggestions = await Promise.all(
+        suggestionIds.map((id) => this.suggestionsService.getById(id)),
+      );
+      const validSuggestions = suggestions.filter(
+        (s): s is NonNullable<typeof s> => s !== null,
+      );
+      if (validSuggestions.length === 0) return;
+
+      const meetingTitle = transcriptSummary.slice(0, 50).trim() || 'Meeting';
+      const content =
+        await this.notificationGenerator.generateSuggestionNotification({
+          suggestions: validSuggestions,
+          meetingTitle,
+          meetingBrief: transcriptSummary.slice(0, 300),
+        });
+
+      await this.inboxClient.createAndEmitNotification({
+        userId,
+        organizationId,
+        type: 'SUGGESTION_CREATED',
+        title: content.title,
+        description: content.description,
+        sourceType: 'MEETING',
+        sourceId: meetingId,
+        actionUrl: `/meetings/${meetingId}`,
+      });
+    } catch (error) {
+      // Fire-and-forget; don't fail the main flow
+      console.error('Failed to create suggestion inbox notification', error);
+    }
+  }
+
+  private parseIntParam(
+    value: string | undefined,
+    name: string,
+  ): number | undefined {
+    if (!value) return undefined;
+    const parsed = parseInt(value, 10);
+    if (isNaN(parsed)) {
+      throw new BadRequestException(`Invalid ${name}: must be a number`);
+    }
+    return parsed;
   }
 }

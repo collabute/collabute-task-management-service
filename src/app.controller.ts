@@ -6,7 +6,11 @@ export class AppController {
   @Public()
   @Get('health')
   health(): { status: string; service: string; timestamp: string } {
-    return { status: 'ok', service: 'task-management-service', timestamp: new Date().toISOString() };
+    return {
+      status: 'ok',
+      service: 'task-management-service',
+      timestamp: new Date().toISOString(),
+    };
   }
 
   @Public()
