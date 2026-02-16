@@ -36,7 +36,7 @@ const STATUS_FROM_LINEAR: Record<string, NormalizedTaskStatus> = {
   canceled: 'CANCELLED',
   cancelled: 'CANCELLED',
   duplicate: 'CANCELLED',
-  'won\'t fix': 'CANCELLED',
+  "won't fix": 'CANCELLED',
 };
 
 // Priority mappings (Linear uses 0-4, where 0 = no priority)

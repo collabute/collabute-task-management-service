@@ -4,6 +4,10 @@ import type { Request } from 'express';
 export interface RequestUser {
   id: string;
   organizationId: string;
+  /** User role in the organization */
+  role: string;
+  /** Effective permissions for the user */
+  permissions: string[];
 }
 
 export const CurrentUser = createParamDecorator(

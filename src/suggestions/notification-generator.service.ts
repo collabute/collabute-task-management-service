@@ -1,8 +1,16 @@
 import { Injectable, Logger } from '@nestjs/common';
+import { generateText, Output } from 'ai';
+import { z } from 'zod';
 import { VercelAiService, LangfuseService } from '../ai';
 import type { SuggestionWithDetails } from './suggestion.types';
 
-const DEFAULT_MODEL = 'anthropic/claude-3-5-haiku-20241022';
+const DEFAULT_MODEL = 'anthropic/claude-haiku-4.5';
+
+// Zod schema for structured output
+const NotificationContentSchema = z.object({
+  title: z.string(),
+  description: z.string(),
+});
 
 export interface NotificationContent {
   title: string;
@@ -59,7 +67,10 @@ export class NotificationGeneratorService {
       );
       return content;
     } catch (error) {
-      this.logger.warn('Failed to generate AI notification, using fallback', error);
+      this.logger.warn(
+        'Failed to generate AI notification, using fallback',
+        error,
+      );
       return this.fallbackSuggestionNotification(input);
     }
   }
@@ -81,7 +92,10 @@ export class NotificationGeneratorService {
       );
       return content;
     } catch (error) {
-      this.logger.warn('Failed to generate AI notification, using fallback', error);
+      this.logger.warn(
+        'Failed to generate AI notification, using fallback',
+        error,
+      );
       return this.fallbackMeetingCompletedNotification(input);
     }
   }
@@ -103,7 +117,10 @@ export class NotificationGeneratorService {
       );
       return content;
     } catch (error) {
-      this.logger.warn('Failed to generate AI notification, using fallback', error);
+      this.logger.warn(
+        'Failed to generate AI notification, using fallback',
+        error,
+      );
       return this.fallbackTaskUpdateNotification(input);
     }
   }
@@ -136,17 +153,26 @@ Rules:
 Output JSON: { "title": "...", "description": "..." }`;
 
     try {
-      const response = await this.aiService.generateJson<NotificationContent>(
-        {
-          model: DEFAULT_MODEL,
-          messages: [
-            { role: 'system', content: systemPrompt },
-            { role: 'user', content: prompt },
-          ],
-          temperature: 0.4,
-        },
-        (text) => JSON.parse(text),
-      );
+      const gateway = this.aiService.getGateway();
+      if (!gateway) {
+        throw new Error('AI gateway not available');
+      }
+
+      const { output } = await generateText({
+        model: gateway.languageModel(DEFAULT_MODEL),
+        messages: [
+          { role: 'system', content: systemPrompt },
+          { role: 'user', content: prompt },
+        ],
+        output: Output.object({ schema: NotificationContentSchema }),
+        temperature: 0.4,
+      });
+
+      if (!output) {
+        throw new Error('AI did not return structured output');
+      }
+
+      const response = output as unknown as NotificationContent;
 
       generation?.end({ output: response });
       trace?.update({ output: response });
@@ -218,7 +244,8 @@ Write a brief notification about this task action.`;
     input: GenerateNotificationInput,
   ): NotificationContent {
     const count = input.suggestions.length;
-    const firstTask = input.suggestions[0]?.suggestedTitle || input.suggestions[0]?.title;
+    const firstTask =
+      input.suggestions[0]?.suggestedTitle || input.suggestions[0]?.title;
 
     return {
       title: `${count} task${count > 1 ? 's' : ''} from ${this.truncate(input.meetingTitle, 25)}`,

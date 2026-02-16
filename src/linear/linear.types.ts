@@ -6,7 +6,9 @@ export const LinearOAuthCallbackSchema = z.object({
   state: z.string().optional(),
 });
 
-export type LinearOAuthCallbackInput = z.infer<typeof LinearOAuthCallbackSchema>;
+export type LinearOAuthCallbackInput = z.infer<
+  typeof LinearOAuthCallbackSchema
+>;
 
 // Team Selection Schema
 export const SetDefaultTeamSchema = z.object({
@@ -23,6 +25,7 @@ export const CreateLinearIssueSchema = z.object({
   assigneeId: z.string().optional(),
   priority: z.number().min(0).max(4).optional(),
   dueDate: z.string().datetime().optional(),
+  stateId: z.string().optional(), // Linear workflow state ID
 });
 
 export type CreateLinearIssueInput = z.infer<typeof CreateLinearIssueSchema>;
@@ -81,6 +84,11 @@ export interface LinearOAuthTokenResponse {
   scope?: string;
 }
 
+/**
+ * Workspace connection status.
+ * Note: OAuth is now handled by the gateway. This type is used by
+ * LinearApiService.getWorkspaceStatus() for status checks.
+ */
 export interface LinearWorkspaceStatus {
   isConnected: boolean;
   organizationName?: string;

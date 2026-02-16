@@ -1,12 +1,23 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { eq, inArray } from 'drizzle-orm';
+import { generateText, Output } from 'ai';
+import { z } from 'zod';
 import { VercelAiService } from '../ai';
 import { DrizzleService } from '../database/drizzle.service';
 import { taskSuggestions } from '../database/schema';
 import { LinearApiService } from '../linear/linear-api.service';
+import { GatewayMemoryClient } from '../common';
 
-const DEFAULT_MODEL = 'fireworks/kimi-k2.5';
+const DEFAULT_MODEL = 'anthropic/claude-haiku-4.5';
+
+// Zod schema for structured output
+const TriageResultSchema = z.object({
+  suggestionId: z.string(),
+  tier: z.enum(['critical', 'should-do', 'nice-to-have']),
+  reason: z.string(),
+  score: z.number().min(0).max(1),
+});
 
 export type TriageTier = 'critical' | 'should-do' | 'nice-to-have';
 
@@ -41,9 +52,11 @@ export class TriageService {
     private readonly drizzle: DrizzleService,
     private readonly linearApi: LinearApiService,
     private readonly configService: ConfigService,
+    private readonly gatewayMemory: GatewayMemoryClient,
   ) {
     this.gatewayUrl = this.configService.get<string>('API_GATEWAY_URL') ?? '';
-    this.serviceKey = this.configService.get<string>('INTERNAL_SERVICE_KEY') ?? '';
+    this.serviceKey =
+      this.configService.get<string>('INTERNAL_SERVICE_KEY') ?? '';
   }
 
   /**
@@ -69,10 +82,15 @@ export class TriageService {
       return this.ruleBasedTriage(suggestions);
     }
 
-    // Fetch context in parallel
-    const [sprintContext, decisionContext] = await Promise.all([
+    // Fetch context in parallel (including memory-enriched org priorities)
+    const [sprintContext, decisionContext, memoryContext] = await Promise.all([
       this.fetchSprintContext(organizationId),
       this.fetchDecisionContext(organizationId),
+      this.gatewayMemory.getMemory({
+        userId: suggestions[0]?.createdForUserId ?? '',
+        organizationId,
+        intentType: 'triage',
+      }),
     ]);
 
     try {
@@ -80,6 +98,7 @@ export class TriageService {
         suggestions,
         sprintContext,
         decisionContext,
+        memoryContext.systemPromptAddendum,
       );
 
       // Persist triage results
@@ -96,6 +115,7 @@ export class TriageService {
     suggestions: (typeof taskSuggestions.$inferSelect)[],
     sprintContext: SprintContext | null,
     decisionContext: DecisionContext[],
+    memoryAddendum?: string,
   ): Promise<TriageResult[]> {
     const systemPrompt = `You are a task triage assistant. Given a list of task suggestions with their context, rank each by urgency and impact into tiers.
 
@@ -124,42 +144,44 @@ Return a JSON array of objects with: suggestionId, tier, reason (1 sentence), sc
       suggestions,
       sprintContext,
       decisionContext,
+      memoryAddendum,
     );
 
-    const response = await this.aiService.generateJson<TriageResult[]>(
-      {
-        model: DEFAULT_MODEL,
-        messages: [
-          { role: 'system', content: systemPrompt },
-          { role: 'user', content: userPrompt },
-        ],
-        temperature: 0.2,
-      },
-      (text) => {
-        const parsed = JSON.parse(text);
-        return Array.isArray(parsed) ? parsed : parsed.results || [];
-      },
-    );
+    const gateway = this.aiService.getGateway();
+    if (!gateway) {
+      return this.ruleBasedTriage(suggestions);
+    }
 
-    // Validate and normalize results
-    return response
-      .filter(
-        (r) =>
-          r.suggestionId &&
-          ['critical', 'should-do', 'nice-to-have'].includes(r.tier),
-      )
-      .map((r) => ({
-        suggestionId: r.suggestionId,
-        tier: r.tier as TriageTier,
-        reason: r.reason || 'No reason provided',
-        score: Math.max(0, Math.min(1, r.score ?? 0.5)),
-      }));
+    const { output } = await generateText({
+      model: gateway.languageModel(DEFAULT_MODEL),
+      messages: [
+        { role: 'system', content: systemPrompt },
+        { role: 'user', content: userPrompt },
+      ],
+      output: Output.array({ element: TriageResultSchema }),
+      temperature: 0.2,
+    });
+
+    if (!output) {
+      return this.ruleBasedTriage(suggestions);
+    }
+
+    const response = output as unknown as TriageResult[];
+
+    // Normalize results
+    return response.map((r: TriageResult) => ({
+      suggestionId: r.suggestionId,
+      tier: r.tier,
+      reason: r.reason || 'No reason provided',
+      score: Math.max(0, Math.min(1, r.score ?? 0.5)),
+    }));
   }
 
   private buildTriagePrompt(
     suggestions: (typeof taskSuggestions.$inferSelect)[],
     sprintContext: SprintContext | null,
     decisionContext: DecisionContext[],
+    memoryAddendum?: string,
   ): string {
     let prompt = '## Suggestions to Triage\n\n';
 
@@ -196,6 +218,10 @@ Return a JSON array of objects with: suggestionId, tier, reason (1 sentence), sc
         prompt += `- [${d.status}] ${d.title}${d.hasLinkedTask ? ' (has task)' : ' (NO task — orphaned)'}\n`;
       }
       prompt += '\n';
+    }
+
+    if (memoryAddendum) {
+      prompt += `## Organizational Priority Context\n${memoryAddendum}\n\n`;
     }
 
     prompt += `Today: ${new Date().toISOString().split('T')[0]}\n`;

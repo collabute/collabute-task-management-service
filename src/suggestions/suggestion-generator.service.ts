@@ -1,5 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { eq } from 'drizzle-orm';
+import { generateText, Output } from 'ai';
+import { z } from 'zod';
 import { VercelAiService, LangfuseService } from '../ai';
 import { DrizzleService } from '../database/drizzle.service';
 import {
@@ -13,7 +15,6 @@ import type {
   ConfidenceFactors,
   InferredLabel,
   DuplicateIndicator,
-  LinearTeamMember,
   ExistingTaskContext,
 } from './suggestion.types';
 import { AssigneeResolverService } from './assignee-resolver.service';
@@ -21,8 +22,55 @@ import { resolveDate } from './date-resolver';
 import { LinearApiService } from '../linear/linear-api.service';
 import { ExternalTasksService } from '../external-tasks/external-tasks.service';
 import { ContextPublisherService } from '../context-graph/context-publisher.service';
+import { GatewayMemoryClient } from '../common';
 
-const DEFAULT_MODEL = 'fireworks/kimi-k2.5';
+const DEFAULT_MODEL = 'anthropic/claude-haiku-4.5';
+
+// Zod schema for structured output
+const EnhancedAISuggestionSchema = z.object({
+  type: z.enum(['CREATE_TASK', 'UPDATE_TASK', 'LINK_TASKS']),
+  title: z.string(),
+  description: z.string().optional(),
+  suggestedTitle: z.string().optional(),
+  suggestedDescription: z.string().optional(),
+  suggestedPriority: z
+    .enum(['NONE', 'LOW', 'MEDIUM', 'HIGH', 'URGENT'])
+    .optional(),
+  suggestedDueDate: z.string().optional(),
+  confidence: z.number().min(0).max(1),
+  reasoning: z.string().optional(),
+  confidenceFactors: z
+    .object({
+      explicitAssignment: z.number().min(0).max(1),
+      agreementSignals: z.number().min(0).max(1),
+      negationSignals: z.number().min(0).max(1),
+      actionLanguageStrength: z.number().min(0).max(1),
+      specificity: z.number().min(0).max(1),
+    })
+    .optional(),
+  suggestedAssigneeName: z.string().optional(),
+  rawDueDateExpression: z.string().optional(),
+  duplicateIndicator: z
+    .object({
+      type: z.enum(['exact', 'similar', 'related']),
+      existingTaskId: z.string(),
+      similarity: z.number().min(0).max(1),
+      recommendation: z.enum(['skip', 'update', 'link']),
+    })
+    .optional(),
+  relatedIssueKeys: z.array(z.string()).optional(),
+  inferredLabels: z
+    .array(
+      z.object({
+        name: z.string(),
+        confidence: z.number().min(0).max(1),
+        source: z.enum(['transcript', 'context', 'pattern']),
+      }),
+    )
+    .optional(),
+  speakerAttribution: z.string().optional(),
+  timestampContext: z.number().optional(),
+});
 const SUGGESTION_EXPIRY_HOURS = 72;
 
 interface SuggestionGraphContext {
@@ -74,11 +122,16 @@ export class SuggestionGeneratorService {
     private readonly linearApi: LinearApiService,
     private readonly externalTasks: ExternalTasksService,
     private readonly contextPublisher: ContextPublisherService,
+    private readonly gatewayMemory: GatewayMemoryClient,
   ) {}
 
-  async generateFromMeeting(input: GenerateSuggestionsInput): Promise<string[]> {
+  async generateFromMeeting(
+    input: GenerateSuggestionsInput,
+  ): Promise<string[]> {
     if (!this.aiService.isAvailable()) {
-      this.logger.warn('AI service not available, skipping suggestion generation');
+      this.logger.warn(
+        'AI service not available, skipping suggestion generation',
+      );
       return [];
     }
 
@@ -111,19 +164,35 @@ export class SuggestionGeneratorService {
         },
       });
 
-      // Fetch organizational context from Neo4j graph
+      // Fetch organizational context from Neo4j graph + memory injection in parallel
       const graphSpan = trace?.span({ name: 'fetch-graph-context' });
-      const graphContext = await this.fetchSuggestionContext(enrichedInput);
+      const [graphContext, memoryContext] = await Promise.all([
+        this.fetchSuggestionContext(enrichedInput),
+        this.gatewayMemory.getMemory({
+          userId: input.userId,
+          organizationId: input.organizationId,
+          intentType: 'suggestion_generation',
+          meetingId: input.meetingId,
+        }),
+      ]);
       graphSpan?.end({
         output: {
           decisionsCount: graphContext?.recentDecisions.length ?? 0,
           outcomesCount: graphContext?.pastSuggestionOutcomes.length ?? 0,
+          memoryConfidence: memoryContext.confidence,
         },
       });
 
       // Call AI
-      const aiSpan = trace?.span({ name: 'ai-generation', input: { model: DEFAULT_MODEL } });
-      const rawSuggestions = await this.callAI(enrichedInput, graphContext);
+      const aiSpan = trace?.span({
+        name: 'ai-generation',
+        input: { model: DEFAULT_MODEL },
+      });
+      const rawSuggestions = await this.callAI(
+        enrichedInput,
+        graphContext,
+        memoryContext.systemPromptAddendum,
+      );
       aiSpan?.end({ output: { suggestionCount: rawSuggestions.length } });
 
       if (rawSuggestions.length === 0) {
@@ -135,73 +204,77 @@ export class SuggestionGeneratorService {
 
       // Post-process suggestions with date and assignee resolution
       const processSpan = trace?.span({ name: 'post-process' });
-      const suggestions = this.postProcessSuggestions(rawSuggestions, enrichedInput);
+      const suggestions = this.postProcessSuggestions(
+        rawSuggestions,
+        enrichedInput,
+      );
       processSpan?.end({ output: { processed: suggestions.length } });
 
-    const expiresAt = new Date();
-    expiresAt.setHours(expiresAt.getHours() + SUGGESTION_EXPIRY_HOURS);
+      const expiresAt = new Date();
+      expiresAt.setHours(expiresAt.getHours() + SUGGESTION_EXPIRY_HOURS);
 
-    const createdIds: string[] = [];
+      const createdIds: string[] = [];
 
-    for (const suggestion of suggestions) {
-      const [created] = await this.drizzle.db
-        .insert(taskSuggestions)
-        .values({
-          type: suggestion.type,
-          status: 'PENDING',
-          sourceType: 'meeting',
-          sourceMeetingId: input.meetingId,
-          sourceContext: suggestion.sourceContext,
-          title: suggestion.title,
-          description: suggestion.description,
-          suggestedTitle: suggestion.suggestedTitle,
-          suggestedDescription: suggestion.suggestedDescription,
-          suggestedPriority: suggestion.suggestedPriority,
-          suggestedDueDate: suggestion.suggestedDueDate
-            ? new Date(suggestion.suggestedDueDate)
-            : null,
-          targetExternalTaskId: suggestion.targetExternalTaskId,
-          proposedChanges: suggestion.proposedChanges,
-          confidence: suggestion.confidence,
-          providerType: input.providerType,
-          connectionId: input.connectionId,
-          targetProjectId: input.targetProjectId,
-          expiresAt,
-          organizationId: input.organizationId,
-          createdForUserId: input.userId,
+      for (const suggestion of suggestions) {
+        const [created] = await this.drizzle.db
+          .insert(taskSuggestions)
+          .values({
+            type: suggestion.type,
+            status: 'PENDING',
+            sourceType: 'meeting',
+            sourceMeetingId: input.meetingId,
+            sourceContext: suggestion.sourceContext,
+            title: suggestion.title,
+            description: suggestion.description,
+            suggestedTitle: suggestion.suggestedTitle,
+            suggestedDescription: suggestion.suggestedDescription,
+            suggestedPriority: suggestion.suggestedPriority,
+            suggestedDueDate: suggestion.suggestedDueDate
+              ? new Date(suggestion.suggestedDueDate)
+              : null,
+            targetExternalTaskId: suggestion.targetExternalTaskId,
+            proposedChanges: suggestion.proposedChanges,
+            confidence: suggestion.confidence,
+            providerType: input.providerType,
+            connectionId: input.connectionId,
+            targetProjectId: input.targetProjectId,
+            expiresAt,
+            organizationId: input.organizationId,
+            createdForUserId: input.userId,
 
-          // Phase 1: Enhanced fields
-          confidenceFactors: suggestion.confidenceFactors ?? null,
-          suggestedAssigneeLinearId: suggestion.resolvedAssigneeLinearId ?? null,
-          suggestedAssigneeName: suggestion.suggestedAssigneeName ?? null,
-          rawDueDateExpression: suggestion.rawDueDateExpression ?? null,
-          duplicateOf: suggestion.duplicateIndicator?.matchingIssueId ?? null,
-          duplicateIndicator: suggestion.duplicateIndicator ?? null,
+            // Phase 1: Enhanced fields
+            confidenceFactors: suggestion.confidenceFactors ?? null,
+            suggestedAssigneeLinearId:
+              suggestion.resolvedAssigneeLinearId ?? null,
+            suggestedAssigneeName: suggestion.suggestedAssigneeName ?? null,
+            rawDueDateExpression: suggestion.rawDueDateExpression ?? null,
+            duplicateOf: suggestion.duplicateIndicator?.matchingIssueId ?? null,
+            duplicateIndicator: suggestion.duplicateIndicator ?? null,
 
-          // Phase 2: Contextual enrichment
-          relatedExternalTaskIds: suggestion.resolvedRelatedTaskIds ?? null,
-          relatedExternalTaskKeys: suggestion.relatedIssueKeys ?? null,
-          inferredLabels: suggestion.inferredLabels ?? null,
-        })
-        .returning({ id: taskSuggestions.id });
+            // Phase 2: Contextual enrichment
+            relatedExternalTaskIds: suggestion.resolvedRelatedTaskIds ?? null,
+            relatedExternalTaskKeys: suggestion.relatedIssueKeys ?? null,
+            inferredLabels: suggestion.inferredLabels ?? null,
+          })
+          .returning({ id: taskSuggestions.id });
 
-      createdIds.push(created.id);
+        createdIds.push(created.id);
 
-      // Log creation with enhanced metadata
-      await this.drizzle.db.insert(suggestionAuditLog).values({
-        suggestionId: created.id,
-        action: 'created',
-        actorType: 'ai',
-        newStatus: 'PENDING',
-        metadata: {
-          model: DEFAULT_MODEL,
-          confidence: suggestion.confidence,
-          confidenceFactors: suggestion.confidenceFactors,
-          hasDuplicateIndicator: !!suggestion.duplicateIndicator,
-          hasAssignee: !!suggestion.resolvedAssigneeLinearId,
-        },
-      });
-    }
+        // Log creation with enhanced metadata
+        await this.drizzle.db.insert(suggestionAuditLog).values({
+          suggestionId: created.id,
+          action: 'created',
+          actorType: 'ai',
+          newStatus: 'PENDING',
+          metadata: {
+            model: DEFAULT_MODEL,
+            confidence: suggestion.confidence,
+            confidenceFactors: suggestion.confidenceFactors,
+            hasDuplicateIndicator: !!suggestion.duplicateIndicator,
+            hasAssignee: !!suggestion.resolvedAssigneeLinearId,
+          },
+        });
+      }
 
       this.logger.log(
         `Generated ${createdIds.length} suggestions for meeting ${input.meetingId}`,
@@ -284,7 +357,9 @@ export class SuggestionGeneratorService {
       if (suggestion.relatedIssueKeys && input.existingTasks) {
         processed.resolvedRelatedTaskIds = suggestion.relatedIssueKeys
           .map((key) => {
-            const task = input.existingTasks?.find((t) => t.externalKey === key);
+            const task = input.existingTasks?.find(
+              (t) => t.externalKey === key,
+            );
             return task?.id;
           })
           .filter((id): id is string => !!id);
@@ -392,27 +467,38 @@ export class SuggestionGeneratorService {
   private async callAI(
     input: GenerateSuggestionsInput,
     graphContext: SuggestionGraphContext | null,
+    memoryAddendum?: string,
   ): Promise<EnhancedAISuggestion[]> {
-    const systemPrompt = this.buildSystemPrompt();
-    const userPrompt = this.buildUserPrompt(input, graphContext);
+    const gateway = this.aiService.getGateway();
+    if (!gateway) {
+      throw new Error('AI gateway not available');
+    }
 
-    const response = await this.aiService.generateJson<EnhancedAISuggestion[]>(
-      {
-        model: DEFAULT_MODEL,
-        messages: [
-          { role: 'system', content: systemPrompt },
-          { role: 'user', content: userPrompt },
-        ],
-        temperature: 0.3,
-      },
-      (text) => {
-        const parsed = JSON.parse(text);
-        return Array.isArray(parsed) ? parsed : parsed.suggestions || [];
-      },
+    const systemPrompt = this.buildSystemPrompt();
+    const userPrompt = this.buildUserPrompt(
+      input,
+      graphContext,
+      memoryAddendum,
     );
 
+    const { output } = await generateText({
+      model: gateway.languageModel(DEFAULT_MODEL),
+      messages: [
+        { role: 'system', content: systemPrompt },
+        { role: 'user', content: userPrompt },
+      ],
+      output: Output.array({ element: EnhancedAISuggestionSchema }),
+      temperature: 0.3,
+    });
+
+    if (!output) {
+      return [];
+    }
+
+    const response = output as unknown as EnhancedAISuggestion[];
+
     // Filter by calculated confidence (from factors or raw)
-    return response.filter((s) => {
+    return response.filter((s: EnhancedAISuggestion) => {
       const effectiveConfidence = s.confidenceFactors
         ? this.calculateConfidenceFromFactors(s.confidenceFactors)
         : s.confidence;
@@ -455,6 +541,14 @@ Your job is to:
 4. Assign appropriate priority based on urgency mentioned
 5. Extract due dates and assignees when mentioned
 6. Detect potential duplicates with existing tasks
+7. Link tasks to product feedback and insights when relevant
+
+## Product Context Awareness
+When extracting tasks, consider:
+- If a task relates to user feedback or pain points mentioned in meetings
+- If a task addresses a feature request from product insights
+- If a task connects to build recommendations
+- Link tasks to supporting feedback IDs when available
 
 ## Output Format
 Return a JSON array of suggestions. Each suggestion should have:
@@ -480,6 +574,8 @@ Provide a confidenceFactors object with scores from 0.0 to 1.0 for each:
 - suggestedPriority: (optional) "NONE" | "LOW" | "MEDIUM" | "HIGH" | "URGENT"
 - suggestedAssigneeName: (optional) Name extracted from transcript like "John" or "Sarah"
 - rawDueDateExpression: (optional) Exact expression like "by Friday", "next week", "end of sprint"
+- relatedFeedbackIds: (optional) Array of feedback item IDs if this task addresses user feedback
+- relatedInsightIds: (optional) Array of product insight IDs if this task addresses a pain point or feature request
 
 ### For UPDATE operations
 - targetExternalTaskId: ID of the task to update from the existing tasks list
@@ -515,6 +611,7 @@ If a suggestion might duplicate an existing task:
 - Prefer updating existing tasks over creating new ones when appropriate
 - Extract assignee names exactly as spoken (we'll resolve to IDs later)
 - Extract date expressions exactly as spoken (we'll resolve to dates later)
+- Link to product feedback when the task addresses user needs mentioned in feedback
 
 Return an empty array [] if no actionable items found.`;
   }
@@ -522,6 +619,7 @@ Return an empty array [] if no actionable items found.`;
   private buildUserPrompt(
     input: GenerateSuggestionsInput,
     graphContext: SuggestionGraphContext | null,
+    memoryAddendum?: string,
   ): string {
     let prompt = `## Meeting Transcript Summary\n${input.transcriptSummary}\n\n`;
 
@@ -529,7 +627,8 @@ Return an empty array [] if no actionable items found.`;
     if (input.transcriptSegments && input.transcriptSegments.length > 0) {
       prompt += `## Transcript Segments (with timing)\n`;
       input.transcriptSegments.slice(0, 50).forEach((segment) => {
-        const speaker = segment.speakerName || segment.speakerLabel || 'Unknown';
+        const speaker =
+          segment.speakerName || segment.speakerLabel || 'Unknown';
         const timeStr = this.formatTime(segment.startTime);
         prompt += `[${timeStr}] ${speaker}: ${segment.text}\n`;
       });
@@ -584,6 +683,11 @@ Return an empty array [] if no actionable items found.`;
       prompt += `## Meeting Context\n`;
       prompt += `Meeting date: ${input.meetingStartTime.toISOString().split('T')[0]}\n`;
       prompt += '\n';
+    }
+
+    // Add memory-enriched organizational context
+    if (memoryAddendum) {
+      prompt += `## Organizational Memory Context\n${memoryAddendum}\n\n`;
     }
 
     // Add organizational context from Neo4j graph
@@ -648,33 +752,40 @@ Return an empty array [] if no actionable items found.`;
     const serviceKey = process.env.INTERNAL_SERVICE_KEY;
 
     if (!gatewayUrl || !serviceKey) {
-      this.logger.debug('Gateway URL or service key not configured, skipping context fetch');
+      this.logger.debug(
+        'Gateway URL or service key not configured, skipping context fetch',
+      );
       return null;
     }
 
     try {
-      const response = await fetch(`${gatewayUrl}/internal/context/suggestions`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-internal-key': serviceKey,
+      const response = await fetch(
+        `${gatewayUrl}/internal/context/suggestions`,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-internal-key': serviceKey,
+          },
+          body: JSON.stringify({
+            userId: input.userId,
+            organizationId: input.organizationId,
+            meetingId: input.meetingId,
+          }),
         },
-        body: JSON.stringify({
-          userId: input.userId,
-          organizationId: input.organizationId,
-          meetingId: input.meetingId,
-        }),
-      });
+      );
 
       if (!response.ok) {
-        this.logger.warn(`Failed to fetch suggestion context: ${response.status}`);
+        this.logger.warn(
+          `Failed to fetch suggestion context: ${response.status}`,
+        );
         return null;
       }
 
       const context = (await response.json()) as SuggestionGraphContext;
       this.logger.debug(
         `Fetched graph context: ${context.recentDecisions.length} decisions, ` +
-        `${context.pastSuggestionOutcomes.length} past outcomes`,
+          `${context.pastSuggestionOutcomes.length} past outcomes`,
       );
 
       return context;

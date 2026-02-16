@@ -1,6 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { generateText, createGateway } from 'ai';
+import { generateText, createGateway, Output } from 'ai';
+import type { ZodSchema } from 'zod';
 
 export interface ChatCompletionRequest {
   model: string;
@@ -34,6 +35,10 @@ export class VercelAiService {
     return this.gateway !== null;
   }
 
+  getGateway(): ReturnType<typeof createGateway> | null {
+    return this.gateway;
+  }
+
   /**
    * Generate complete text response using AI SDK generateText
    * Model format: "provider/model" (e.g., "fireworks/kimi-k2.5")
@@ -57,24 +62,31 @@ export class VercelAiService {
   }
 
   /**
-   * Generate structured JSON response
+   * Generate structured output using Zod schema (modern AI SDK pattern)
+   * Uses generateText with Output.object() instead of manual JSON parsing
    */
-  async generateJson<T>(
-    request: ChatCompletionRequest,
-    parseResult: (text: string) => T,
+  async generateStructuredOutput<T>(
+    request: ChatCompletionRequest & { schema: ZodSchema<T> },
   ): Promise<T> {
-    const text = await this.generateChatText({
-      ...request,
-      temperature: request.temperature ?? 0.3, // Lower temp for structured output
+    if (!this.gateway) {
+      throw new Error('AI Gateway not configured');
+    }
+
+    this.logger.debug(`Generating structured output: model=${request.model}`);
+
+    const model = this.gateway.languageModel(request.model);
+
+    const { output } = await generateText({
+      model,
+      messages: request.messages,
+      output: Output.object({ schema: request.schema }),
+      temperature: request.temperature ?? 0.3,
     });
 
-    // Extract JSON from response (handle markdown code blocks)
-    const jsonMatch = text.match(/```(?:json)?\s*([\s\S]*?)```/) || [
-      null,
-      text,
-    ];
-    const jsonStr = jsonMatch[1]?.trim() || text.trim();
+    if (output === undefined) {
+      throw new Error('AI model did not return structured output');
+    }
 
-    return parseResult(jsonStr);
+    return output;
   }
 }

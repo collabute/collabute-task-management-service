@@ -1,4 +1,11 @@
-import { Injectable, Logger, NotFoundException } from '@nestjs/common';
+import {
+  BadRequestException,
+  Injectable,
+  InternalServerErrorException,
+  Logger,
+  NotFoundException,
+} from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import { eq, and, desc, sql, gte, or, isNotNull } from 'drizzle-orm';
 import { DrizzleService } from '../database';
 import {
@@ -10,19 +17,41 @@ import {
 } from '../database/schema';
 import { TaskProviderFactoryService } from '../providers';
 import { TokenEncryptionService } from '../common';
+import { GatewayMemoryClient } from '../common/clients/gateway-memory.client';
+import {
+  AutoAssignService,
+  type AssigneeSuggestion,
+} from './auto-assign.service';
 import type {
   NormalizedTask,
   TaskProviderType,
   ProviderConnectionConfig,
   ListTasksOptions,
   NormalizedTaskStatus,
+  NormalizedTaskPriority,
 } from '../providers/types';
+
+export interface EnrichedAssigneeSuggestion extends AssigneeSuggestion {
+  memberAvatarUrl: string | null;
+  memberEmail: string;
+}
 
 export interface SyncResult {
   created: number;
   updated: number;
   deleted: number;
   errors: string[];
+}
+
+/** Buffer before actual expiry to avoid race conditions */
+const TOKEN_EXPIRY_BUFFER_MS = 5 * 60 * 1000;
+const LINEAR_TOKEN_URL = 'https://api.linear.app/oauth/token';
+const LINEAR_RECONNECT_REQUIRED_CODE = 'LINEAR_RECONNECT_REQUIRED';
+
+interface LinearTokenRefreshResponse {
+  access_token?: string;
+  refresh_token?: string;
+  expires_in?: number;
 }
 
 @Injectable()
@@ -33,7 +62,155 @@ export class ExternalTasksService {
     private readonly drizzle: DrizzleService,
     private readonly providerFactory: TaskProviderFactoryService,
     private readonly tokenEncryption: TokenEncryptionService,
+    private readonly gatewayMemory: GatewayMemoryClient,
+    private readonly autoAssignService: AutoAssignService,
+    private readonly configService: ConfigService,
   ) {}
+
+  /** Validate that a stored token has not expired */
+  private isTokenValid(expiresAt: Date | null): boolean {
+    if (!expiresAt) return true; // No expiry means non-expiring token
+    return expiresAt.getTime() > Date.now() + TOKEN_EXPIRY_BUFFER_MS;
+  }
+
+  /** Decrypt token, validate expiry, and create an initialized provider */
+  private async getProviderForConnection(
+    connection: TaskProviderConnection,
+    organizationId: string,
+  ) {
+    let resolvedConnection = connection;
+
+    if (!this.isTokenValid(connection.tokenExpiresAt)) {
+      this.logger.warn(
+        `Token expired for ${connection.providerType} connection in org ${organizationId}`,
+      );
+      if (connection.providerType === 'LINEAR') {
+        resolvedConnection = await this.refreshLinearConnection(
+          connection,
+          organizationId,
+        );
+      } else {
+        throw new BadRequestException(
+          `${connection.providerType} access token expired. Please reconnect your workspace.`,
+        );
+      }
+    }
+
+    const decryptedToken = this.tokenEncryption.decrypt(
+      resolvedConnection.accessToken,
+    );
+    const config: ProviderConnectionConfig = {
+      organizationId,
+      connectionId: resolvedConnection.id,
+      accessToken: decryptedToken,
+      refreshToken: resolvedConnection.refreshToken
+        ? this.tokenEncryption.decrypt(resolvedConnection.refreshToken)
+        : undefined,
+      tokenExpiresAt: resolvedConnection.tokenExpiresAt ?? undefined,
+    };
+
+    return this.providerFactory.getProvider(
+      resolvedConnection.providerType as TaskProviderType,
+      config,
+    );
+  }
+
+  private buildReconnectRequiredException(providerType: string) {
+    return new BadRequestException({
+      code: LINEAR_RECONNECT_REQUIRED_CODE,
+      message: `${providerType} access token expired. Please reconnect your workspace.`,
+    });
+  }
+
+  private async refreshLinearConnection(
+    connection: TaskProviderConnection,
+    organizationId: string,
+  ): Promise<TaskProviderConnection> {
+    if (!connection.refreshToken) {
+      throw this.buildReconnectRequiredException(connection.providerType);
+    }
+
+    const clientId = this.configService.get<string>('LINEAR_CLIENT_ID');
+    const clientSecret = this.configService.get<string>('LINEAR_CLIENT_SECRET');
+    if (!clientId || !clientSecret) {
+      this.logger.error(
+        `Missing LINEAR_CLIENT_ID/LINEAR_CLIENT_SECRET; cannot refresh token for org ${organizationId}`,
+      );
+      throw this.buildReconnectRequiredException(connection.providerType);
+    }
+
+    try {
+      const decryptedRefreshToken = this.tokenEncryption.decrypt(
+        connection.refreshToken,
+      );
+
+      const response = await fetch(LINEAR_TOKEN_URL, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({
+          client_id: clientId,
+          client_secret: clientSecret,
+          grant_type: 'refresh_token',
+          refresh_token: decryptedRefreshToken,
+        }),
+      });
+
+      if (!response.ok) {
+        const errorBody = await response.text().catch(() => '');
+        this.logger.warn(
+          `Linear token refresh failed for org ${organizationId}: ${response.status} ${errorBody}`,
+        );
+        throw this.buildReconnectRequiredException(connection.providerType);
+      }
+
+      const tokenData = (await response.json()) as LinearTokenRefreshResponse;
+      if (!tokenData.access_token) {
+        this.logger.warn(
+          `Linear token refresh returned no access token for org ${organizationId}`,
+        );
+        throw this.buildReconnectRequiredException(connection.providerType);
+      }
+
+      const encryptedAccessToken = this.tokenEncryption.encrypt(
+        tokenData.access_token,
+      );
+      const encryptedRefreshToken = tokenData.refresh_token
+        ? this.tokenEncryption.encrypt(tokenData.refresh_token)
+        : connection.refreshToken;
+      const tokenExpiresAt = tokenData.expires_in
+        ? new Date(Date.now() + tokenData.expires_in * 1000)
+        : null;
+
+      const [updatedConnection] = await this.drizzle.db
+        .update(taskProviderConnections)
+        .set({
+          accessToken: encryptedAccessToken,
+          refreshToken: encryptedRefreshToken,
+          tokenExpiresAt,
+        })
+        .where(eq(taskProviderConnections.id, connection.id))
+        .returning();
+
+      if (!updatedConnection) {
+        throw this.buildReconnectRequiredException(connection.providerType);
+      }
+
+      this.logger.log(
+        `Refreshed Linear access token for org ${organizationId}`,
+      );
+      return updatedConnection;
+    } catch (error) {
+      if (error instanceof BadRequestException) {
+        throw error;
+      }
+      this.logger.error(
+        `Failed to refresh Linear token for org ${organizationId}: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      );
+      throw this.buildReconnectRequiredException(connection.providerType);
+    }
+  }
 
   /**
    * Get connection for an organization and provider type
@@ -54,6 +231,17 @@ export class ExternalTasksService {
       .limit(1);
 
     return connection ?? null;
+  }
+
+  /**
+   * Check if a sync is currently in progress for an organization
+   */
+  async getSyncStatus(
+    organizationId: string,
+    providerType: TaskProviderType = 'LINEAR' as TaskProviderType,
+  ): Promise<{ inProgress: boolean }> {
+    const connection = await this.getConnection(organizationId, providerType);
+    return { inProgress: connection?.syncInProgress ?? false };
   }
 
   /**
@@ -78,28 +266,60 @@ export class ExternalTasksService {
       conditions.push(eq(externalTasks.status, options.status));
     }
 
-    const tasks = await this.drizzle.db
-      .select()
-      .from(externalTasks)
-      .where(and(...conditions))
-      .orderBy(desc(externalTasks.externalUpdatedAt))
-      .limit(options?.limit ?? 50)
-      .offset(options?.offset ?? 0);
+    try {
+      const whereClause = and(...conditions);
+      const { tasks, countResult } = await this.drizzle.db.transaction(
+        async (tx) => {
+          const tasks = await tx
+            .select()
+            .from(externalTasks)
+            .where(whereClause)
+            .orderBy(sql`${externalTasks.externalUpdatedAt} DESC NULLS LAST`)
+            .limit(options?.limit ?? 50)
+            .offset(options?.offset ?? 0);
 
-    return { tasks, total: tasks.length };
+          const [countResult] = await tx
+            .select({ count: sql<number>`count(*)::int` })
+            .from(externalTasks)
+            .where(whereClause);
+
+          return { tasks, countResult };
+        },
+      );
+
+      return { tasks, total: countResult?.count ?? 0 };
+    } catch (error) {
+      const errorMessage =
+        error instanceof Error
+          ? `${error.name}: ${error.message}`
+          : String(error);
+      this.logger.error(
+        `Failed to list tasks for org ${organizationId}: ${errorMessage}`,
+        error instanceof Error ? error.stack : String(error),
+      );
+      throw new InternalServerErrorException('Failed to retrieve tasks');
+    }
   }
 
   /**
    * Get a single external task by ID
    */
   async getTask(taskId: string): Promise<ExternalTask | null> {
-    const [task] = await this.drizzle.db
-      .select()
-      .from(externalTasks)
-      .where(eq(externalTasks.id, taskId))
-      .limit(1);
+    try {
+      const [task] = await this.drizzle.db
+        .select()
+        .from(externalTasks)
+        .where(eq(externalTasks.id, taskId))
+        .limit(1);
 
-    return task ?? null;
+      return task ?? null;
+    } catch (error) {
+      this.logger.error(
+        `Failed to get task ${taskId}`,
+        error instanceof Error ? error.stack : String(error),
+      );
+      throw new InternalServerErrorException('Failed to retrieve task');
+    }
   }
 
   /**
@@ -136,18 +356,17 @@ export class ExternalTasksService {
       throw new NotFoundException(`No ${providerType} connection found`);
     }
 
-    const decryptedToken = this.tokenEncryption.decrypt(connection.accessToken);
-    const config: ProviderConnectionConfig = {
+    const provider = await this.getProviderForConnection(
+      connection,
       organizationId,
-      connectionId: connection.id,
-      accessToken: decryptedToken,
-      refreshToken: connection.refreshToken ? this.tokenEncryption.decrypt(connection.refreshToken) : undefined,
-      tokenExpiresAt: connection.tokenExpiresAt ?? undefined,
+    );
+
+    const result: SyncResult = {
+      created: 0,
+      updated: 0,
+      deleted: 0,
+      errors: [],
     };
-
-    const provider = await this.providerFactory.getProvider(providerType, config);
-
-    const result: SyncResult = { created: 0, updated: 0, deleted: 0, errors: [] };
 
     try {
       // Determine sync strategy
@@ -158,7 +377,8 @@ export class ExternalTasksService {
         tasks = await provider.getTasksSince(since, options?.projectId);
       } else {
         const listOptions: ListTasksOptions = {
-          projectId: options?.projectId ?? connection.defaultProjectId ?? undefined,
+          projectId:
+            options?.projectId ?? connection.defaultProjectId ?? undefined,
           limit: 100,
         };
         const response = await provider.listTasks(listOptions);
@@ -170,7 +390,10 @@ export class ExternalTasksService {
       // Upsert tasks to cache
       for (const task of tasks) {
         try {
-          const existing = await this.getTaskByExternalId(connection.id, task.externalId);
+          const existing = await this.getTaskByExternalId(
+            connection.id,
+            task.externalId,
+          );
 
           if (existing) {
             await this.drizzle.db
@@ -181,6 +404,8 @@ export class ExternalTasksService {
                 status: task.status,
                 priority: task.priority,
                 assigneeExternalId: task.assigneeExternalId,
+                assigneeName: task.assigneeName,
+                assigneeAvatarUrl: task.assigneeAvatarUrl,
                 dueDate: task.dueDate,
                 externalUpdatedAt: task.externalUpdatedAt,
                 lastSyncedAt: new Date(),
@@ -201,6 +426,8 @@ export class ExternalTasksService {
               status: task.status,
               priority: task.priority,
               assigneeExternalId: task.assigneeExternalId,
+              assigneeName: task.assigneeName,
+              assigneeAvatarUrl: task.assigneeAvatarUrl,
               dueDate: task.dueDate,
               externalCreatedAt: task.externalCreatedAt,
               externalUpdatedAt: task.externalUpdatedAt,
@@ -243,7 +470,7 @@ export class ExternalTasksService {
     input: {
       title: string;
       description?: string;
-      priority?: string;
+      priority?: NormalizedTaskPriority;
       assigneeExternalId?: string;
       dueDate?: Date;
       projectId?: string;
@@ -254,14 +481,10 @@ export class ExternalTasksService {
       throw new NotFoundException(`No ${providerType} connection found`);
     }
 
-    const decryptedToken = this.tokenEncryption.decrypt(connection.accessToken);
-    const config: ProviderConnectionConfig = {
+    const provider = await this.getProviderForConnection(
+      connection,
       organizationId,
-      connectionId: connection.id,
-      accessToken: decryptedToken,
-    };
-
-    const provider = await this.providerFactory.getProvider(providerType, config);
+    );
 
     const projectId = input.projectId ?? connection.defaultProjectId;
     if (!projectId) {
@@ -271,7 +494,7 @@ export class ExternalTasksService {
     const created = await provider.createTask({
       title: input.title,
       description: input.description,
-      priority: input.priority as any,
+      priority: input.priority,
       assigneeExternalId: input.assigneeExternalId,
       dueDate: input.dueDate,
       projectId,
@@ -291,6 +514,8 @@ export class ExternalTasksService {
         status: created.status,
         priority: created.priority,
         assigneeExternalId: created.assigneeExternalId,
+        assigneeName: created.assigneeName,
+        assigneeAvatarUrl: created.assigneeAvatarUrl,
         dueDate: created.dueDate,
         externalCreatedAt: created.externalCreatedAt,
         externalUpdatedAt: created.externalUpdatedAt,
@@ -313,7 +538,7 @@ export class ExternalTasksService {
       title?: string;
       description?: string;
       status?: NormalizedTaskStatus;
-      priority?: string;
+      priority?: NormalizedTaskPriority;
       assigneeExternalId?: string;
       dueDate?: Date | null;
     },
@@ -333,23 +558,16 @@ export class ExternalTasksService {
       throw new NotFoundException('Provider connection not found');
     }
 
-    const decryptedToken = this.tokenEncryption.decrypt(connection.accessToken);
-    const config: ProviderConnectionConfig = {
-      organizationId: task.organizationId,
-      connectionId: connection.id,
-      accessToken: decryptedToken,
-    };
-
-    const provider = await this.providerFactory.getProvider(
-      task.providerType,
-      config,
+    const provider = await this.getProviderForConnection(
+      connection,
+      task.organizationId,
     );
 
     const updated = await provider.updateTask(task.externalId, {
       title: updates.title,
       description: updates.description,
       status: updates.status,
-      priority: updates.priority as any,
+      priority: updates.priority,
       assigneeExternalId: updates.assigneeExternalId,
       dueDate: updates.dueDate,
     });
@@ -363,6 +581,8 @@ export class ExternalTasksService {
         status: updated.status,
         priority: updated.priority,
         assigneeExternalId: updated.assigneeExternalId,
+        assigneeName: updated.assigneeName,
+        assigneeAvatarUrl: updated.assigneeAvatarUrl,
         dueDate: updated.dueDate,
         externalUpdatedAt: updated.externalUpdatedAt,
         lastSyncedAt: new Date(),
@@ -386,61 +606,72 @@ export class ExternalTasksService {
     byPriority: Record<string, number>;
     overdue: number;
   }> {
-    const conditions = [eq(externalTasks.organizationId, organizationId)];
-    if (providerType) {
-      conditions.push(eq(externalTasks.providerType, providerType));
-    }
+    try {
+      const conditions = [eq(externalTasks.organizationId, organizationId)];
+      if (providerType) {
+        conditions.push(eq(externalTasks.providerType, providerType));
+      }
 
-    // Get counts by status
-    const statusCounts = await this.drizzle.db
-      .select({
-        status: externalTasks.status,
-        count: sql<number>`count(*)::int`,
-      })
-      .from(externalTasks)
-      .where(and(...conditions))
-      .groupBy(externalTasks.status);
+      const whereClause = and(...conditions);
 
-    // Get counts by priority
-    const priorityCounts = await this.drizzle.db
-      .select({
-        priority: externalTasks.priority,
-        count: sql<number>`count(*)::int`,
-      })
-      .from(externalTasks)
-      .where(and(...conditions))
-      .groupBy(externalTasks.priority);
-
-    // Get overdue count (due date in past, not done/cancelled)
-    const [overdueResult] = await this.drizzle.db
-      .select({ count: sql<number>`count(*)::int` })
-      .from(externalTasks)
-      .where(
-        and(
-          ...conditions,
-          sql`${externalTasks.dueDate} < NOW()`,
-          sql`${externalTasks.status} NOT IN ('DONE', 'CANCELLED')`,
-        ),
+      const [statusCounts, priorityCounts, [overdueResult]] = await Promise.all(
+        [
+          this.drizzle.db
+            .select({
+              status: externalTasks.status,
+              count: sql<number>`count(*)::int`,
+            })
+            .from(externalTasks)
+            .where(whereClause)
+            .groupBy(externalTasks.status),
+          this.drizzle.db
+            .select({
+              priority: externalTasks.priority,
+              count: sql<number>`count(*)::int`,
+            })
+            .from(externalTasks)
+            .where(whereClause)
+            .groupBy(externalTasks.priority),
+          this.drizzle.db
+            .select({ count: sql<number>`count(*)::int` })
+            .from(externalTasks)
+            .where(
+              and(
+                ...conditions,
+                sql`${externalTasks.dueDate} < NOW()`,
+                sql`${externalTasks.status} NOT IN ('DONE', 'CANCELLED')`,
+              ),
+            ),
+        ],
       );
 
-    const byStatus: Record<string, number> = {};
-    let total = 0;
-    for (const row of statusCounts) {
-      byStatus[row.status] = row.count;
-      total += row.count;
-    }
+      const byStatus: Record<string, number> = {};
+      let total = 0;
+      for (const row of statusCounts) {
+        byStatus[row.status] = row.count;
+        total += row.count;
+      }
 
-    const byPriority: Record<string, number> = {};
-    for (const row of priorityCounts) {
-      byPriority[row.priority] = row.count;
-    }
+      const byPriority: Record<string, number> = {};
+      for (const row of priorityCounts) {
+        byPriority[row.priority] = row.count;
+      }
 
-    return {
-      total,
-      byStatus,
-      byPriority,
-      overdue: overdueResult?.count ?? 0,
-    };
+      return {
+        total,
+        byStatus,
+        byPriority,
+        overdue: overdueResult?.count ?? 0,
+      };
+    } catch (error) {
+      this.logger.error(
+        `Failed to get task stats for org ${organizationId}`,
+        error instanceof Error ? error.stack : String(error),
+      );
+      throw new InternalServerErrorException(
+        'Failed to retrieve task statistics',
+      );
+    }
   }
 
   /**
@@ -455,46 +686,60 @@ export class ExternalTasksService {
       limit?: number;
     },
   ): Promise<{ tasks: ExternalTask[]; overdue: number }> {
-    // First, find the user's external IDs from provider mappings
-    const mappings = await this.drizzle.db
-      .select()
-      .from(providerUserMappings)
-      .where(eq(providerUserMappings.userId, userId));
+    try {
+      // Find the user's external IDs from provider mappings
+      const mappings = await this.drizzle.db
+        .select()
+        .from(providerUserMappings)
+        .where(eq(providerUserMappings.userId, userId));
 
-    if (mappings.length === 0) {
-      return { tasks: [], overdue: 0 };
-    }
+      if (mappings.length === 0) {
+        return { tasks: [], overdue: 0 };
+      }
 
-    const externalUserIds = mappings.map((m) => m.providerUserId);
+      const externalUserIds = mappings.map((m) => m.providerUserId);
 
-    const conditions = [
-      eq(externalTasks.organizationId, organizationId),
-      or(...externalUserIds.map((id) => eq(externalTasks.assigneeExternalId, id))),
-    ];
+      const conditions = [
+        eq(externalTasks.organizationId, organizationId),
+        or(
+          ...externalUserIds.map((id) =>
+            eq(externalTasks.assigneeExternalId, id),
+          ),
+        ),
+      ];
 
-    if (options?.providerType) {
-      conditions.push(eq(externalTasks.providerType, options.providerType));
-    }
+      if (options?.providerType) {
+        conditions.push(eq(externalTasks.providerType, options.providerType));
+      }
 
-    if (!options?.includeCompleted) {
-      conditions.push(
-        sql`${externalTasks.status} NOT IN ('DONE', 'CANCELLED')`,
+      if (!options?.includeCompleted) {
+        conditions.push(
+          sql`${externalTasks.status} NOT IN ('DONE', 'CANCELLED')`,
+        );
+      }
+
+      const tasks = await this.drizzle.db
+        .select()
+        .from(externalTasks)
+        .where(and(...conditions))
+        .orderBy(
+          desc(externalTasks.priority),
+          sql`${externalTasks.externalUpdatedAt} DESC NULLS LAST`,
+        )
+        .limit(options?.limit ?? 20);
+
+      const overdue = tasks.filter(
+        (t) => t.dueDate && new Date(t.dueDate) < new Date(),
+      ).length;
+
+      return { tasks, overdue };
+    } catch (error) {
+      this.logger.error(
+        `Failed to get tasks for user ${userId}`,
+        error instanceof Error ? error.stack : String(error),
       );
+      throw new InternalServerErrorException('Failed to retrieve user tasks');
     }
-
-    const tasks = await this.drizzle.db
-      .select()
-      .from(externalTasks)
-      .where(and(...conditions))
-      .orderBy(desc(externalTasks.priority), desc(externalTasks.externalUpdatedAt))
-      .limit(options?.limit ?? 20);
-
-    // Count overdue
-    const overdue = tasks.filter(
-      (t) => t.dueDate && new Date(t.dueDate) < new Date(),
-    ).length;
-
-    return { tasks, overdue };
   }
 
   /**
@@ -508,31 +753,43 @@ export class ExternalTasksService {
       groupByPriority?: boolean;
     },
   ): Promise<{ tasks: ExternalTask[]; total: number }> {
-    const conditions = [
-      eq(externalTasks.organizationId, organizationId),
-      isNotNull(externalTasks.dueDate),
-      sql`${externalTasks.dueDate} < NOW()`,
-      sql`${externalTasks.status} NOT IN ('DONE', 'CANCELLED')`,
-    ];
+    try {
+      const conditions = [
+        eq(externalTasks.organizationId, organizationId),
+        isNotNull(externalTasks.dueDate),
+        sql`${externalTasks.dueDate} < NOW()`,
+        sql`${externalTasks.status} NOT IN ('DONE', 'CANCELLED')`,
+      ];
 
-    if (options?.providerType) {
-      conditions.push(eq(externalTasks.providerType, options.providerType));
+      if (options?.providerType) {
+        conditions.push(eq(externalTasks.providerType, options.providerType));
+      }
+
+      const whereClause = and(...conditions);
+
+      const [tasks, [countResult]] = await Promise.all([
+        this.drizzle.db
+          .select()
+          .from(externalTasks)
+          .where(whereClause)
+          .orderBy(desc(externalTasks.priority), externalTasks.dueDate)
+          .limit(options?.limit ?? 20),
+        this.drizzle.db
+          .select({ count: sql<number>`count(*)::int` })
+          .from(externalTasks)
+          .where(whereClause),
+      ]);
+
+      return { tasks, total: countResult?.count ?? 0 };
+    } catch (error) {
+      this.logger.error(
+        `Failed to get overdue tasks for org ${organizationId}`,
+        error instanceof Error ? error.stack : String(error),
+      );
+      throw new InternalServerErrorException(
+        'Failed to retrieve overdue tasks',
+      );
     }
-
-    const tasks = await this.drizzle.db
-      .select()
-      .from(externalTasks)
-      .where(and(...conditions))
-      .orderBy(desc(externalTasks.priority), externalTasks.dueDate)
-      .limit(options?.limit ?? 20);
-
-    // Get total count
-    const [countResult] = await this.drizzle.db
-      .select({ count: sql<number>`count(*)::int` })
-      .from(externalTasks)
-      .where(and(...conditions));
-
-    return { tasks, total: countResult?.count ?? 0 };
   }
 
   /**
@@ -546,24 +803,34 @@ export class ExternalTasksService {
       limit?: number;
     },
   ): Promise<ExternalTask[]> {
-    const hoursAgo = options?.hoursAgo ?? 24;
-    const since = new Date(Date.now() - hoursAgo * 60 * 60 * 1000);
+    try {
+      const hoursAgo = options?.hoursAgo ?? 24;
+      const since = new Date(Date.now() - hoursAgo * 60 * 60 * 1000);
 
-    const conditions = [
-      eq(externalTasks.organizationId, organizationId),
-      gte(externalTasks.externalUpdatedAt, since),
-    ];
+      const conditions = [
+        eq(externalTasks.organizationId, organizationId),
+        gte(externalTasks.externalUpdatedAt, since),
+      ];
 
-    if (options?.providerType) {
-      conditions.push(eq(externalTasks.providerType, options.providerType));
+      if (options?.providerType) {
+        conditions.push(eq(externalTasks.providerType, options.providerType));
+      }
+
+      return await this.drizzle.db
+        .select()
+        .from(externalTasks)
+        .where(and(...conditions))
+        .orderBy(sql`${externalTasks.externalUpdatedAt} DESC NULLS LAST`)
+        .limit(options?.limit ?? 20);
+    } catch (error) {
+      this.logger.error(
+        `Failed to get recent activity for org ${organizationId}`,
+        error instanceof Error ? error.stack : String(error),
+      );
+      throw new InternalServerErrorException(
+        'Failed to retrieve recent activity',
+      );
     }
-
-    return this.drizzle.db
-      .select()
-      .from(externalTasks)
-      .where(and(...conditions))
-      .orderBy(desc(externalTasks.externalUpdatedAt))
-      .limit(options?.limit ?? 20);
   }
 
   /**
@@ -572,27 +839,103 @@ export class ExternalTasksService {
   async getTeamMembers(
     organizationId: string,
     providerType: TaskProviderType,
-  ): Promise<Array<{ externalId: string; displayName: string; email: string | null }>> {
+  ): Promise<
+    Array<{ externalId: string; displayName: string; email: string | null }>
+  > {
     const connection = await this.getConnection(organizationId, providerType);
     if (!connection) {
       return [];
     }
 
-    const decryptedToken = this.tokenEncryption.decrypt(connection.accessToken);
-    const config: ProviderConnectionConfig = {
+    const provider = await this.getProviderForConnection(
+      connection,
       organizationId,
-      connectionId: connection.id,
-      accessToken: decryptedToken,
-    };
-
-    const provider = await this.providerFactory.getProvider(providerType, config);
+    );
     const projectId = connection.defaultProjectId ?? undefined;
 
     try {
       return await provider.getUsers(projectId);
     } catch (error) {
       this.logger.error(`Failed to get team members: ${error}`);
+      throw error; // Propagate so caller sees the real error
+    }
+  }
+
+  /**
+   * Get AI-powered assignee suggestions for a task.
+   * Combines Linear team members, Neo4j graph context, and AI reasoning.
+   */
+  async getAutoAssignSuggestions(
+    organizationId: string,
+    taskId: string,
+  ): Promise<EnrichedAssigneeSuggestion[]> {
+    const task = await this.getTask(taskId);
+    if (!task) {
+      throw new NotFoundException('External task not found');
+    }
+
+    // Fetch team members and graph context in parallel
+    const [teamMembers, graphResponse] = await Promise.all([
+      this.getTeamMembers(
+        organizationId,
+        task.providerType as TaskProviderType,
+      ).catch((error) => {
+        // Re-throw auth/expiry errors so the client sees them
+        if (error instanceof BadRequestException) throw error;
+        this.logger.error(
+          `Failed to get team members for auto-assign: ${error}`,
+        );
+        return [] as Awaited<ReturnType<typeof this.getTeamMembers>>;
+      }),
+      this.gatewayMemory.getAutoAssignContext({
+        organizationId,
+        taskTitle: task.title,
+        taskDescription: task.description ?? undefined,
+      }),
+    ]);
+
+    if (teamMembers.length === 0) {
+      this.logger.warn('No team members found for auto-assign');
       return [];
     }
+
+    // Build avatar/email lookup from team members
+    const memberLookup = new Map(
+      teamMembers.map((m) => [
+        m.externalId,
+        {
+          avatarUrl: (m as { avatarUrl?: string }).avatarUrl ?? null,
+          email: m.email ?? '',
+        },
+      ]),
+    );
+
+    const suggestions = await this.autoAssignService.suggestAssignees(
+      {
+        id: task.id,
+        title: task.title,
+        description: task.description,
+        status: task.status,
+        priority: task.priority,
+      },
+      teamMembers.map((m) => ({
+        externalId: m.externalId,
+        displayName: m.displayName,
+        email: m.email,
+        avatarUrl: (m as { avatarUrl?: string }).avatarUrl,
+      })),
+      graphResponse.memberContexts,
+      organizationId,
+    );
+
+    // Enrich suggestions with avatar URLs and emails
+    return suggestions.map((s) => {
+      const member = memberLookup.get(s.memberExternalId);
+      return {
+        ...s,
+        memberAvatarUrl: member?.avatarUrl ?? null,
+        memberEmail: member?.email ?? '',
+      };
+    });
   }
 }
