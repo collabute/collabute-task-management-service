@@ -530,6 +530,44 @@ export class ExternalTasksService {
   }
 
   /**
+   * Create multiple tasks in the external provider.
+   * Returns array of results (success + task, or failure + error) in same order as input.
+   */
+  async bulkCreateInProvider(
+    organizationId: string,
+    providerType: TaskProviderType,
+    inputs: Array<{
+      title: string;
+      description?: string;
+      priority?: NormalizedTaskPriority;
+      assigneeExternalId?: string;
+      dueDate?: Date;
+      projectId?: string;
+    }>,
+  ): Promise<
+    Array<
+      | { success: true; task: ExternalTask }
+      | { success: false; error: string }
+    >
+  > {
+    const results = await Promise.allSettled(
+      inputs.map((input) =>
+        this.createInProvider(organizationId, providerType, input),
+      ),
+    );
+
+    return results.map((r) => {
+      if (r.status === 'fulfilled') {
+        return { success: true as const, task: r.value };
+      }
+      return {
+        success: false as const,
+        error: r.reason?.message ?? 'Unknown error',
+      };
+    });
+  }
+
+  /**
    * Update a task in the external provider
    */
   async updateInProvider(
