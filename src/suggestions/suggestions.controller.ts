@@ -86,7 +86,8 @@ interface GenerateSuggestionsBody {
 }
 
 interface ApproveSuggestionBody {
-  userId: string;
+  /** Optional - when omitted, user comes from X-User-ID (gateway auth). Used only for internal callers. */
+  userId?: string;
   modifications?: {
     title?: string;
     description?: string;
@@ -97,7 +98,8 @@ interface ApproveSuggestionBody {
 }
 
 interface RejectSuggestionBody {
-  userId: string;
+  /** Optional - when omitted, user comes from X-User-ID (gateway auth). Used only for internal callers. */
+  userId?: string;
   reason?: string;
 }
 
@@ -218,10 +220,16 @@ export class SuggestionsController {
 
   @Post(':id/approve')
   @HttpCode(HttpStatus.OK)
-  async approve(@Param('id') id: string, @Body() body: ApproveSuggestionBody) {
+  async approve(
+    @Param('id') id: string,
+    @CurrentUser() user: RequestUser,
+    @Body() body: ApproveSuggestionBody,
+  ) {
+    // User comes from X-User-ID (gateway injects from Bearer token). Same pattern as external-tasks, linear.
+    const userId = body.userId ?? user.id;
     const result = await this.executorService.approve({
       suggestionId: id,
-      userId: body.userId,
+      userId,
       modifications: body.modifications
         ? {
             ...body.modifications,
@@ -237,10 +245,16 @@ export class SuggestionsController {
 
   @Post(':id/reject')
   @HttpCode(HttpStatus.OK)
-  async reject(@Param('id') id: string, @Body() body: RejectSuggestionBody) {
+  async reject(
+    @Param('id') id: string,
+    @CurrentUser() user: RequestUser,
+    @Body() body: RejectSuggestionBody,
+  ) {
+    // User comes from X-User-ID (gateway injects from Bearer token). Same pattern as external-tasks, linear.
+    const userId = body.userId ?? user.id;
     await this.executorService.reject({
       suggestionId: id,
-      userId: body.userId,
+      userId,
       reason: body.reason,
     });
 

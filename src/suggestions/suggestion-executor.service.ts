@@ -7,7 +7,7 @@ import {
   suggestionFeedback,
   type SuggestionStatus,
 } from '../database/schema';
-import { TaskProviderFactoryService } from '../providers';
+import { ExternalTasksService } from '../external-tasks/external-tasks.service';
 import { ContextPublisherService } from '../context-graph/context-publisher.service';
 import { InboxClient } from '../common';
 import { NotificationGeneratorService } from './notification-generator.service';
@@ -23,7 +23,7 @@ export class SuggestionExecutorService {
 
   constructor(
     private readonly drizzle: DrizzleService,
-    private readonly providerFactory: TaskProviderFactoryService,
+    private readonly externalTasks: ExternalTasksService,
     private readonly contextPublisher: ContextPublisherService,
     private readonly inboxClient: InboxClient,
     private readonly notificationGenerator: NotificationGeneratorService,
@@ -195,23 +195,25 @@ export class SuggestionExecutorService {
     suggestion: typeof taskSuggestions.$inferSelect,
     input: ApproveSuggestionInput,
   ): Promise<SuggestionExecutionResult> {
-    if (!suggestion.providerType || !suggestion.connectionId) {
+    // Resolve provider - default to LINEAR when suggestion missing providerType/connectionId
+    // (e.g. suggestions from meeting-service before we added those fields)
+    const providerType = suggestion.providerType ?? 'LINEAR';
+    const result = await this.externalTasks.getProviderForSuggestion(
+      suggestion.organizationId,
+      providerType,
+      suggestion.connectionId,
+    );
+
+    if (!result) {
       return {
         success: false,
-        error: 'No provider configured for this suggestion',
+        error: `No ${providerType} connection found. Please connect your ${providerType} workspace in Settings.`,
       };
     }
 
-    try {
-      const provider = await this.providerFactory.getProvider(
-        suggestion.providerType,
-        {
-          organizationId: suggestion.organizationId,
-          connectionId: suggestion.connectionId,
-          accessToken: '', // Will be fetched from DB by provider
-        },
-      );
+    const { provider, connection } = result;
 
+    try {
       switch (suggestion.type) {
         case 'CREATE_TASK': {
           const title =
@@ -222,6 +224,16 @@ export class SuggestionExecutorService {
             input.modifications?.description ||
             suggestion.suggestedDescription ||
             '';
+
+          const projectId =
+            suggestion.targetProjectId ?? connection.defaultProjectId;
+          if (!projectId) {
+            return {
+              success: false,
+              error:
+                'No Linear team configured. Please set a default team in Settings.',
+            };
+          }
 
           const created = await provider.createTask({
             title,
@@ -234,7 +246,7 @@ export class SuggestionExecutorService {
               input.modifications?.dueDate ??
               suggestion.suggestedDueDate ??
               undefined,
-            projectId: suggestion.targetProjectId ?? undefined,
+            projectId,
           });
 
           this.logger.log(
