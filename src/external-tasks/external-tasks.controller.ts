@@ -52,6 +52,20 @@ const CreateTaskSchema = z.object({
   projectId: z.string().optional(),
 });
 
+const BulkCreateTaskItemSchema = z.object({
+  title: z.string().min(1),
+  description: z.string().optional(),
+  priority: z.enum(['NONE', 'LOW', 'MEDIUM', 'HIGH', 'URGENT']).optional(),
+  assigneeExternalId: z.string().optional(),
+  dueDate: z.string().datetime().optional(),
+  projectId: z.string().optional(),
+});
+
+const BulkCreateTaskSchema = z.object({
+  providerType: providerTypeSchema,
+  tasks: z.array(BulkCreateTaskItemSchema).min(1).max(10),
+});
+
 const UpdateTaskSchema = z.object({
   title: z.string().min(1).optional(),
   description: z.string().optional(),
@@ -228,6 +242,27 @@ export class ExternalTasksController {
       );
 
     return { suggestions };
+  }
+
+  @Post('bulk')
+  async bulkCreateTasks(
+    @CurrentUser() user: RequestUser,
+    @Body(new ZodValidationPipe(BulkCreateTaskSchema))
+    body: z.infer<typeof BulkCreateTaskSchema>,
+  ) {
+    const results = await this.externalTasksService.bulkCreateInProvider(
+      user.organizationId,
+      body.providerType as TaskProviderType,
+      body.tasks.map((t) => ({
+        title: t.title,
+        description: t.description,
+        priority: t.priority,
+        assigneeExternalId: t.assigneeExternalId,
+        dueDate: t.dueDate ? new Date(t.dueDate) : undefined,
+        projectId: t.projectId,
+      })),
+    );
+    return { tasks: results };
   }
 
   @Post()

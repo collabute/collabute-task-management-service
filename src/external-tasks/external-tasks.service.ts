@@ -29,6 +29,7 @@ import type {
   ListTasksOptions,
   NormalizedTaskStatus,
   NormalizedTaskPriority,
+  TaskProvider,
 } from '../providers/types';
 
 export interface EnrichedAssigneeSuggestion extends AssigneeSuggestion {
@@ -210,6 +211,43 @@ export class ExternalTasksService {
       );
       throw this.buildReconnectRequiredException(connection.providerType);
     }
+  }
+
+  /**
+   * Get an initialized provider and connection for suggestion execution.
+   * Resolves connection from connectionId or org's default for providerType.
+   * Used by SuggestionExecutorService when approving suggestions.
+   */
+  async getProviderForSuggestion(
+    organizationId: string,
+    providerType: TaskProviderType,
+    connectionId?: string | null,
+  ): Promise<{
+    provider: TaskProvider;
+    connection: TaskProviderConnection;
+  } | null> {
+    let connection: TaskProviderConnection | null;
+    if (connectionId) {
+      const [conn] = await this.drizzle.db
+        .select()
+        .from(taskProviderConnections)
+        .where(
+          and(
+            eq(taskProviderConnections.id, connectionId),
+            eq(taskProviderConnections.organizationId, organizationId),
+          ),
+        )
+        .limit(1);
+      connection = conn ?? null;
+    } else {
+      connection = await this.getConnection(organizationId, providerType);
+    }
+    if (!connection) return null;
+    const provider = await this.getProviderForConnection(
+      connection,
+      organizationId,
+    );
+    return { provider, connection };
   }
 
   /**
@@ -527,6 +565,44 @@ export class ExternalTasksService {
       .returning();
 
     return inserted;
+  }
+
+  /**
+   * Create multiple tasks in the external provider.
+   * Returns array of results (success + task, or failure + error) in same order as input.
+   */
+  async bulkCreateInProvider(
+    organizationId: string,
+    providerType: TaskProviderType,
+    inputs: Array<{
+      title: string;
+      description?: string;
+      priority?: NormalizedTaskPriority;
+      assigneeExternalId?: string;
+      dueDate?: Date;
+      projectId?: string;
+    }>,
+  ): Promise<
+    Array<
+      | { success: true; task: ExternalTask }
+      | { success: false; error: string }
+    >
+  > {
+    const results = await Promise.allSettled(
+      inputs.map((input) =>
+        this.createInProvider(organizationId, providerType, input),
+      ),
+    );
+
+    return results.map((r) => {
+      if (r.status === 'fulfilled') {
+        return { success: true as const, task: r.value };
+      }
+      return {
+        success: false as const,
+        error: r.reason?.message ?? 'Unknown error',
+      };
+    });
   }
 
   /**
