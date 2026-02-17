@@ -584,8 +584,7 @@ export class ExternalTasksService {
     }>,
   ): Promise<
     Array<
-      | { success: true; task: ExternalTask }
-      | { success: false; error: string }
+      { success: true; task: ExternalTask } | { success: false; error: string }
     >
   > {
     const results = await Promise.allSettled(
