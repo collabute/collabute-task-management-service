@@ -10,6 +10,7 @@ import { eq, and, desc, sql, gte, or, isNotNull } from 'drizzle-orm';
 import { DrizzleService } from '../database';
 import {
   externalTasks,
+  linearAgentInstallations,
   taskProviderConnections,
   providerUserMappings,
   type ExternalTask,
@@ -48,6 +49,13 @@ export interface SyncResult {
 const TOKEN_EXPIRY_BUFFER_MS = 5 * 60 * 1000;
 const LINEAR_TOKEN_URL = 'https://api.linear.app/oauth/token';
 const LINEAR_RECONNECT_REQUIRED_CODE = 'LINEAR_RECONNECT_REQUIRED';
+const LINEAR_AGENT_INSTALL_REQUIRED_CODE = 'LINEAR_AGENT_INSTALL_REQUIRED';
+
+type LinearTokenPolicy =
+  | 'agent_first_fallback'
+  | 'workspace_only'
+  | 'agent_only';
+type LinearTokenSource = 'agent' | 'workspace';
 
 interface LinearTokenRefreshResponse {
   access_token?: string;
@@ -121,6 +129,203 @@ export class ExternalTasksService {
       code: LINEAR_RECONNECT_REQUIRED_CODE,
       message: `${providerType} access token expired. Please reconnect your workspace.`,
     });
+  }
+
+  private buildAgentInstallRequiredException() {
+    return new BadRequestException({
+      code: LINEAR_AGENT_INSTALL_REQUIRED_CODE,
+      message:
+        'Linear agent installation is required for this operation. Please install or re-enable the Linear agent.',
+    });
+  }
+
+  private getLinearTokenPolicy(): LinearTokenPolicy {
+    const configured = this.configService
+      .get<string>('LINEAR_TOKEN_POLICY')
+      ?.toLowerCase();
+
+    if (
+      configured === 'agent_first_fallback' ||
+      configured === 'workspace_only' ||
+      configured === 'agent_only'
+    ) {
+      return configured;
+    }
+
+    return 'agent_first_fallback';
+  }
+
+  private extractErrorMessage(error: unknown): string {
+    if (error instanceof BadRequestException) {
+      const response = error.getResponse();
+      if (typeof response === 'string') return response;
+      if (response && typeof response === 'object' && 'message' in response) {
+        const message = (response as { message?: unknown }).message;
+        if (typeof message === 'string') return message;
+      }
+    }
+
+    if (error instanceof Error) return error.message;
+
+    return String(error);
+  }
+
+  private isLinearAuthError(error: unknown): boolean {
+    const message = this.extractErrorMessage(error).toLowerCase();
+    return (
+      message.includes('authentication required') ||
+      message.includes('not authenticated') ||
+      message.includes('authentication_error') ||
+      message.includes('unauthorized') ||
+      message.includes('invalid or expired') ||
+      message.includes('access token is invalid') ||
+      message.includes('access token expired')
+    );
+  }
+
+  private isReconnectRequiredError(error: unknown): boolean {
+    if (!(error instanceof BadRequestException)) return false;
+
+    const response = error.getResponse();
+    if (!response || typeof response !== 'object') return false;
+    return (
+      (response as { code?: string }).code === LINEAR_RECONNECT_REQUIRED_CODE
+    );
+  }
+
+  private async getActiveLinearAgentToken(
+    organizationId: string,
+  ): Promise<string | null> {
+    const [installation] = await this.drizzle.db
+      .select({ accessToken: linearAgentInstallations.accessToken })
+      .from(linearAgentInstallations)
+      .where(
+        and(
+          eq(linearAgentInstallations.organizationId, organizationId),
+          eq(linearAgentInstallations.isActive, true),
+        ),
+      )
+      .limit(1);
+
+    if (!installation?.accessToken) {
+      return null;
+    }
+
+    return this.tokenEncryption.decrypt(installation.accessToken);
+  }
+
+  private async buildLinearProviderFromToken(
+    organizationId: string,
+    connection: TaskProviderConnection,
+    accessToken: string,
+  ): Promise<TaskProvider> {
+    const config: ProviderConnectionConfig = {
+      organizationId,
+      connectionId: connection.id,
+      accessToken,
+      refreshToken: connection.refreshToken
+        ? this.tokenEncryption.decrypt(connection.refreshToken)
+        : undefined,
+      tokenExpiresAt: connection.tokenExpiresAt ?? undefined,
+    };
+
+    return this.providerFactory.getProvider('LINEAR', config);
+  }
+
+  private async runWorkspaceLinearOperationWithRetry<T>(
+    organizationId: string,
+    connection: TaskProviderConnection,
+    operation: (provider: TaskProvider) => Promise<T>,
+  ): Promise<T> {
+    const executeWithConnection = async (conn: TaskProviderConnection) => {
+      const provider = await this.getProviderForConnection(
+        conn,
+        organizationId,
+      );
+      this.logger.debug(
+        `Executing Linear operation using workspace token for org ${organizationId}`,
+      );
+      return operation(provider);
+    };
+
+    try {
+      return await executeWithConnection(connection);
+    } catch (error) {
+      if (this.isReconnectRequiredError(error)) {
+        throw error;
+      }
+      if (!this.isLinearAuthError(error)) {
+        throw error;
+      }
+
+      this.logger.warn(
+        `Workspace token auth failed for org ${organizationId}; attempting one refresh retry`,
+      );
+      const refreshed = await this.refreshLinearConnection(
+        connection,
+        organizationId,
+      );
+
+      try {
+        return await executeWithConnection(refreshed);
+      } catch (retryError) {
+        if (
+          this.isReconnectRequiredError(retryError) ||
+          this.isLinearAuthError(retryError)
+        ) {
+          throw this.buildReconnectRequiredException(connection.providerType);
+        }
+        throw retryError;
+      }
+    }
+  }
+
+  private async runLinearOperationWithTokenPolicy<T>(
+    organizationId: string,
+    connection: TaskProviderConnection,
+    operation: (
+      provider: TaskProvider,
+      tokenSource: LinearTokenSource,
+    ) => Promise<T>,
+  ): Promise<T> {
+    const policy = this.getLinearTokenPolicy();
+
+    if (policy !== 'workspace_only') {
+      const agentToken = await this.getActiveLinearAgentToken(organizationId);
+      if (agentToken) {
+        try {
+          const agentProvider = await this.buildLinearProviderFromToken(
+            organizationId,
+            connection,
+            agentToken,
+          );
+          this.logger.debug(
+            `Executing Linear operation using agent token for org ${organizationId}`,
+          );
+          return await operation(agentProvider, 'agent');
+        } catch (error) {
+          if (!this.isLinearAuthError(error)) {
+            throw error;
+          }
+
+          if (policy === 'agent_only') {
+            throw this.buildAgentInstallRequiredException();
+          }
+
+          this.logger.warn(
+            `Agent token auth failed for org ${organizationId}; falling back to workspace token`,
+          );
+        }
+      } else if (policy === 'agent_only') {
+        throw this.buildAgentInstallRequiredException();
+      }
+    }
+
+    return this.runWorkspaceLinearOperationWithRetry(
+      organizationId,
+      connection,
+      (provider) => operation(provider, 'workspace'),
+    );
   }
 
   private async refreshLinearConnection(
@@ -394,10 +599,10 @@ export class ExternalTasksService {
       throw new NotFoundException(`No ${providerType} connection found`);
     }
 
-    const provider = await this.getProviderForConnection(
-      connection,
-      organizationId,
-    );
+    const provider =
+      providerType === ('LINEAR' as TaskProviderType)
+        ? null
+        : await this.getProviderForConnection(connection, organizationId);
 
     const result: SyncResult = {
       created: 0,
@@ -412,14 +617,29 @@ export class ExternalTasksService {
 
       let tasks: NormalizedTask[];
       if (since) {
-        tasks = await provider.getTasksSince(since, options?.projectId);
+        tasks =
+          providerType === ('LINEAR' as TaskProviderType)
+            ? await this.runLinearOperationWithTokenPolicy(
+                organizationId,
+                connection,
+                (resolvedProvider) =>
+                  resolvedProvider.getTasksSince(since, options?.projectId),
+              )
+            : await provider!.getTasksSince(since, options?.projectId);
       } else {
         const listOptions: ListTasksOptions = {
           projectId:
             options?.projectId ?? connection.defaultProjectId ?? undefined,
           limit: 100,
         };
-        const response = await provider.listTasks(listOptions);
+        const response =
+          providerType === ('LINEAR' as TaskProviderType)
+            ? await this.runLinearOperationWithTokenPolicy(
+                organizationId,
+                connection,
+                (resolvedProvider) => resolvedProvider.listTasks(listOptions),
+              )
+            : await provider!.listTasks(listOptions);
         tasks = response.items;
       }
 
@@ -519,24 +739,39 @@ export class ExternalTasksService {
       throw new NotFoundException(`No ${providerType} connection found`);
     }
 
-    const provider = await this.getProviderForConnection(
-      connection,
-      organizationId,
-    );
+    const provider =
+      providerType === ('LINEAR' as TaskProviderType)
+        ? null
+        : await this.getProviderForConnection(connection, organizationId);
 
     const projectId = input.projectId ?? connection.defaultProjectId;
     if (!projectId) {
       throw new Error('No project/team ID specified');
     }
 
-    const created = await provider.createTask({
-      title: input.title,
-      description: input.description,
-      priority: input.priority,
-      assigneeExternalId: input.assigneeExternalId,
-      dueDate: input.dueDate,
-      projectId,
-    });
+    const created =
+      providerType === ('LINEAR' as TaskProviderType)
+        ? await this.runLinearOperationWithTokenPolicy(
+            organizationId,
+            connection,
+            (resolvedProvider) =>
+              resolvedProvider.createTask({
+                title: input.title,
+                description: input.description,
+                priority: input.priority,
+                assigneeExternalId: input.assigneeExternalId,
+                dueDate: input.dueDate,
+                projectId,
+              }),
+          )
+        : await provider!.createTask({
+            title: input.title,
+            description: input.description,
+            priority: input.priority,
+            assigneeExternalId: input.assigneeExternalId,
+            dueDate: input.dueDate,
+            projectId,
+          });
 
     // Cache the created task
     const [inserted] = await this.drizzle.db
@@ -633,19 +868,31 @@ export class ExternalTasksService {
       throw new NotFoundException('Provider connection not found');
     }
 
-    const provider = await this.getProviderForConnection(
-      connection,
-      task.organizationId,
-    );
-
-    const updated = await provider.updateTask(task.externalId, {
-      title: updates.title,
-      description: updates.description,
-      status: updates.status,
-      priority: updates.priority,
-      assigneeExternalId: updates.assigneeExternalId,
-      dueDate: updates.dueDate,
-    });
+    const updated =
+      connection.providerType === ('LINEAR' as TaskProviderType)
+        ? await this.runLinearOperationWithTokenPolicy(
+            task.organizationId,
+            connection,
+            (resolvedProvider) =>
+              resolvedProvider.updateTask(task.externalId, {
+                title: updates.title,
+                description: updates.description,
+                status: updates.status,
+                priority: updates.priority,
+                assigneeExternalId: updates.assigneeExternalId,
+                dueDate: updates.dueDate,
+              }),
+          )
+        : await (
+            await this.getProviderForConnection(connection, task.organizationId)
+          ).updateTask(task.externalId, {
+            title: updates.title,
+            description: updates.description,
+            status: updates.status,
+            priority: updates.priority,
+            assigneeExternalId: updates.assigneeExternalId,
+            dueDate: updates.dueDate,
+          });
 
     // Update cache
     const [result] = await this.drizzle.db
@@ -922,17 +1169,31 @@ export class ExternalTasksService {
       return [];
     }
 
-    const provider = await this.getProviderForConnection(
-      connection,
-      organizationId,
-    );
     const projectId = connection.defaultProjectId ?? undefined;
 
     try {
+      if (providerType === ('LINEAR' as TaskProviderType)) {
+        return await this.runLinearOperationWithTokenPolicy(
+          organizationId,
+          connection,
+          (resolvedProvider) => resolvedProvider.getUsers(projectId),
+        );
+      }
+
+      const provider = await this.getProviderForConnection(
+        connection,
+        organizationId,
+      );
       return await provider.getUsers(projectId);
     } catch (error) {
+      if (
+        this.isReconnectRequiredError(error) ||
+        this.isLinearAuthError(error)
+      ) {
+        throw this.buildReconnectRequiredException(providerType);
+      }
       this.logger.error(`Failed to get team members: ${error}`);
-      throw error; // Propagate so caller sees the real error
+      throw error;
     }
   }
 
@@ -956,7 +1217,11 @@ export class ExternalTasksService {
         task.providerType as TaskProviderType,
       ).catch((error) => {
         // Re-throw auth/expiry errors so the client sees them
-        if (error instanceof BadRequestException) throw error;
+        if (
+          error instanceof BadRequestException ||
+          this.isLinearAuthError(error)
+        )
+          throw error;
         this.logger.error(
           `Failed to get team members for auto-assign: ${error}`,
         );
