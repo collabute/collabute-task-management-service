@@ -1,8 +1,11 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { generateText, Output, NoObjectGeneratedError } from 'ai';
 import { z } from 'zod';
-import { VercelAiService } from '../ai/vercel-ai.service';
-import { LangfuseService } from '../ai/langfuse.service';
+import {
+  VercelAiService,
+  type LlmAnalyticsContext,
+} from '../ai/vercel-ai.service';
+import { PosthogAnalyticsService } from '../ai/posthog-analytics.service';
 
 const DEFAULT_MODEL = 'anthropic/claude-haiku-4.5';
 
@@ -57,7 +60,7 @@ export class AutoAssignService {
 
   constructor(
     private readonly ai: VercelAiService,
-    private readonly langfuse: LangfuseService,
+    private readonly analytics: PosthogAnalyticsService,
   ) {}
 
   async suggestAssignees(
@@ -66,8 +69,7 @@ export class AutoAssignService {
     graphContext: GraphMemberContext[],
     organizationId: string,
   ): Promise<AssigneeSuggestion[]> {
-    const gateway = this.ai.getGateway();
-    if (!gateway) {
+    if (!this.ai.getGateway()) {
       this.logger.warn('AI gateway not available — skipping auto-assign');
       return [];
     }
@@ -79,7 +81,7 @@ export class AutoAssignService {
     const systemPrompt = this.buildSystemPrompt();
     const userPrompt = this.buildUserPrompt(task, teamMembers, graphContext);
 
-    const trace = this.langfuse.createTrace({
+    const trace = this.analytics.createTrace({
       name: 'auto-assign-suggestion',
       input: { taskId: task.id, organizationId },
       metadata: {
@@ -89,8 +91,18 @@ export class AutoAssignService {
     });
 
     try {
+      const analytics: LlmAnalyticsContext = {
+        traceId: `auto_assign_${task.id}`,
+        groups: { organization: organizationId },
+        privacyMode: true,
+        properties: {
+          aiSurface: 'task-auto-assign',
+          taskId: task.id,
+        },
+      };
+
       const { output } = await generateText({
-        model: gateway.languageModel(DEFAULT_MODEL),
+        model: this.ai.getLanguageModel(DEFAULT_MODEL, analytics),
         messages: [
           { role: 'system', content: systemPrompt },
           { role: 'user', content: userPrompt },
@@ -116,7 +128,7 @@ export class AutoAssignService {
       if (trace) {
         trace.update({ output: filtered });
       }
-      await this.langfuse.flush();
+      await this.analytics.flush();
 
       return filtered;
     } catch (error) {
@@ -138,7 +150,7 @@ export class AutoAssignService {
           },
         });
       }
-      await this.langfuse.flush();
+      await this.analytics.flush();
 
       return this.workloadFallback(teamMembers, graphContext);
     }
