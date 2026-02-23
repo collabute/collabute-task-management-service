@@ -68,6 +68,7 @@ export class VercelAiService implements OnModuleDestroy {
     analytics?: LlmAnalyticsContext,
   ): TModel {
     if (!this.posthogClient) return model;
+    this.identifyForTracing(analytics);
     return withTracing(model as Parameters<typeof withTracing>[0], this.posthogClient, {
       posthogDistinctId: analytics?.distinctId,
       posthogTraceId: analytics?.traceId,
@@ -101,6 +102,31 @@ export class VercelAiService implements OnModuleDestroy {
   async onModuleDestroy(): Promise<void> {
     if (!this.posthogClient) return;
     await this.posthogClient.shutdown();
+  }
+
+  private extractUserEmail(analytics?: LlmAnalyticsContext): string | undefined {
+    const properties = analytics?.properties;
+    const candidate =
+      (typeof properties?.userEmail === 'string' && properties.userEmail) ||
+      (typeof properties?.email === 'string' && properties.email) ||
+      undefined;
+    if (!candidate) return undefined;
+    const email = candidate.trim().toLowerCase();
+    if (!email || email === 'unknown@example.com') return undefined;
+    return email;
+  }
+
+  private identifyForTracing(analytics?: LlmAnalyticsContext): void {
+    if (!this.posthogClient || !analytics?.distinctId) return;
+    const email = this.extractUserEmail(analytics);
+    if (!email) return;
+    this.posthogClient.identify({
+      distinctId: analytics.distinctId,
+      properties: {
+        email,
+        userEmail: email,
+      },
+    });
   }
 
   /**
