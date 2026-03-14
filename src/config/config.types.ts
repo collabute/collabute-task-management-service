@@ -51,6 +51,8 @@ export const envSchema = z.object({
 
   // Internal Service Authentication
   INTERNAL_SERVICE_KEY: z.string().optional(),
+  POSTHOG_PROJECT_API_KEY: z.string().optional(),
+  POSTHOG_HOST: optionalUrlString(),
 
   // CORS
   CORS_ORIGINS: z.string().optional(),

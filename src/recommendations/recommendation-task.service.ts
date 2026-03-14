@@ -1,6 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { generateText, Output } from 'ai';
 import { z } from 'zod';
+import { and, desc, eq, inArray, or, sql } from 'drizzle-orm';
 import { VercelAiService } from '../ai/vercel-ai.service';
 import { GatewayMemoryClient } from '../common/clients/gateway-memory.client';
 import { DrizzleService } from '../database/drizzle.service';
@@ -47,6 +48,22 @@ interface GeneratedTaskSuggestion {
   suggestedPriority: 'NONE' | 'LOW' | 'MEDIUM' | 'HIGH' | 'URGENT';
   confidence: number;
   confidenceFactors: ConfidenceFactors;
+}
+
+export interface RecommendationEvidenceReference {
+  type: 'suggestion' | 'meeting' | 'feedback' | 'insight' | 'recommendation';
+  id: string;
+  label: string;
+  excerpt?: string;
+}
+
+export interface RecommendationEvidenceItem {
+  id: string;
+  title: string;
+  description?: string;
+  score: number;
+  sourceReferences: RecommendationEvidenceReference[];
+  createdAt: string;
 }
 
 @Injectable()
@@ -114,6 +131,109 @@ export class RecommendationTaskService {
     );
 
     return suggestionId;
+  }
+
+  async generateRecommendationEvidence(input: {
+    organizationId: string;
+    query: string;
+    topK: number;
+  }): Promise<RecommendationEvidenceItem[]> {
+    const normalizedQuery = input.query.trim().toLowerCase();
+    const tokens = normalizedQuery
+      .split(/[^a-z0-9]+/)
+      .map((token) => token.trim())
+      .filter((token) => token.length >= 3);
+
+    const rows = await this.drizzle.db
+      .select({
+        id: taskSuggestions.id,
+        title: taskSuggestions.title,
+        description: taskSuggestions.description,
+        suggestedTitle: taskSuggestions.suggestedTitle,
+        suggestedDescription: taskSuggestions.suggestedDescription,
+        confidence: taskSuggestions.confidence,
+        sourceContext: taskSuggestions.sourceContext,
+        sourceMeetingId: taskSuggestions.sourceMeetingId,
+        sourceType: taskSuggestions.sourceType,
+        createdAt: taskSuggestions.createdAt,
+      })
+      .from(taskSuggestions)
+      .where(
+        and(
+          eq(taskSuggestions.organizationId, input.organizationId),
+          inArray(taskSuggestions.status, ['PENDING', 'APPROVED', 'EXECUTED']),
+          or(
+            sql`lower(coalesce(${taskSuggestions.title}, '')) like ${`%${normalizedQuery}%`}`,
+            sql`lower(coalesce(${taskSuggestions.description}, '')) like ${`%${normalizedQuery}%`}`,
+            sql`lower(coalesce(${taskSuggestions.sourceContext}, '')) like ${`%${normalizedQuery}%`}`,
+          ),
+        ),
+      )
+      .orderBy(desc(taskSuggestions.createdAt))
+      .limit(80);
+
+    const scored = rows
+      .map((row) => {
+        const searchable = [
+          row.title,
+          row.description ?? '',
+          row.suggestedTitle ?? '',
+          row.suggestedDescription ?? '',
+          row.sourceContext ?? '',
+        ]
+          .join('\n')
+          .toLowerCase();
+        const overlap = tokens.length
+          ? tokens.filter((token) => searchable.includes(token)).length /
+            tokens.length
+          : 0;
+        const confidence = Number(row.confidence ?? 0.5);
+        const score = Number((0.7 * overlap + 0.3 * confidence).toFixed(4));
+        const sourceReferences = this.buildSourceReferences({
+          suggestionId: row.id,
+          sourceType: row.sourceType,
+          sourceMeetingId: row.sourceMeetingId,
+          sourceContext: row.sourceContext,
+        });
+
+        return {
+          id: row.id,
+          title: row.suggestedTitle || row.title,
+          description: row.suggestedDescription || row.description || undefined,
+          score,
+          sourceReferences,
+          createdAt: row.createdAt.toISOString(),
+        };
+      })
+      .sort((a, b) => b.score - a.score)
+      .slice(0, input.topK);
+
+    return scored;
+  }
+
+  synthesizeRecommendationAnswer(input: {
+    query: string;
+    evidence: RecommendationEvidenceItem[];
+  }): { answer: string; sourcesUsed: RecommendationEvidenceReference[] } {
+    if (input.evidence.length === 0) {
+      return {
+        answer:
+          'I could not find strong recommendation evidence for that query yet. Can you clarify the product area or timeframe?',
+        sourcesUsed: [],
+      };
+    }
+
+    const top = input.evidence.slice(0, 3);
+    const bullets = top
+      .map(
+        (item, index) =>
+          `${index + 1}. ${item.title} (score ${item.score.toFixed(2)})`,
+      )
+      .join('\n');
+
+    const answer = `Top recommendation evidence for "${input.query}":\n${bullets}`;
+    const sourcesUsed = top.flatMap((item) => item.sourceReferences);
+    return { answer, sourcesUsed };
   }
 
   /**
@@ -316,6 +436,58 @@ Create a task that captures the work needed to implement this recommendation.`;
         `Failed to link recommendation ${recommendationId} to task`,
         error,
       );
+    }
+  }
+
+  private buildSourceReferences(input: {
+    suggestionId: string;
+    sourceType: string;
+    sourceMeetingId: string | null;
+    sourceContext: string | null;
+  }): RecommendationEvidenceReference[] {
+    const references: RecommendationEvidenceReference[] = [
+      {
+        type: 'suggestion',
+        id: input.suggestionId,
+        label: 'Task suggestion',
+        excerpt: input.sourceContext ?? undefined,
+      },
+    ];
+
+    if (input.sourceMeetingId) {
+      references.push({
+        type: 'meeting',
+        id: input.sourceMeetingId,
+        label: 'Source meeting',
+      });
+    }
+
+    if (input.sourceType?.toLowerCase() === 'recommendation') {
+      const recommendationId = this.extractRecommendationId(input.sourceContext);
+      if (recommendationId) {
+        references.push({
+          type: 'recommendation',
+          id: recommendationId,
+          label: 'Build recommendation',
+        });
+      }
+    }
+
+    return references;
+  }
+
+  private extractRecommendationId(
+    sourceContext: string | null,
+  ): string | null {
+    if (!sourceContext) {
+      return null;
+    }
+
+    try {
+      const parsed = JSON.parse(sourceContext) as { recommendationId?: string };
+      return parsed.recommendationId ?? null;
+    } catch {
+      return null;
     }
   }
 }

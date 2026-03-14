@@ -27,6 +27,11 @@ export class TaskProviderFactoryService implements ITaskProviderFactory {
     providerType: TaskProviderType,
     config: ProviderConnectionConfig,
   ): Promise<TaskProvider> {
+    // Linear credentials rotate via OAuth refresh/reconnect and should never use stale cached providers.
+    if (providerType === 'LINEAR') {
+      return this.createProvider(providerType, config);
+    }
+
     const cacheKey = this.getCacheKey(config.organizationId, providerType);
 
     const cached = this.providers.get(cacheKey);

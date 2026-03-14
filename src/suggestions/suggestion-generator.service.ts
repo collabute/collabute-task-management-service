@@ -2,7 +2,11 @@ import { Injectable, Logger } from '@nestjs/common';
 import { eq, and } from 'drizzle-orm';
 import { generateText, Output } from 'ai';
 import { z } from 'zod';
-import { VercelAiService, LangfuseService } from '../ai';
+import {
+  VercelAiService,
+  PosthogAnalyticsService,
+  type LlmAnalyticsContext,
+} from '../ai';
 import { DrizzleService } from '../database/drizzle.service';
 import {
   taskSuggestions,
@@ -117,7 +121,7 @@ export class SuggestionGeneratorService {
 
   constructor(
     private readonly aiService: VercelAiService,
-    private readonly langfuse: LangfuseService,
+    private readonly analytics: PosthogAnalyticsService,
     private readonly drizzle: DrizzleService,
     private readonly assigneeResolver: AssigneeResolverService,
     private readonly linearApi: LinearApiService,
@@ -139,8 +143,8 @@ export class SuggestionGeneratorService {
     const startTime = Date.now();
     this.logger.log(`Generating suggestions for meeting ${input.meetingId}`);
 
-    // Create Langfuse trace
-    const trace = this.langfuse.createTrace({
+    // Create PostHog trace
+    const trace = this.analytics.createTrace({
       name: 'suggestion-generation',
       userId: input.userId,
       input: {
@@ -199,7 +203,7 @@ export class SuggestionGeneratorService {
       if (rawSuggestions.length === 0) {
         this.logger.log('No suggestions generated from meeting');
         trace?.update({ output: { suggestionsGenerated: 0 } });
-        this.langfuse.flush().catch(() => {});
+        this.analytics.flush().catch(() => {});
         return [];
       }
 
@@ -298,13 +302,13 @@ export class SuggestionGeneratorService {
       });
 
       trace?.update({ output: { suggestionsGenerated: createdIds.length } });
-      this.langfuse.flush().catch(() => {});
+      this.analytics.flush().catch(() => {});
 
       return createdIds;
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Unknown error';
       trace?.update({ output: { error: message } });
-      this.langfuse.flush().catch(() => {});
+      this.analytics.flush().catch(() => {});
       throw error;
     }
   }
@@ -496,8 +500,7 @@ export class SuggestionGeneratorService {
     graphContext: SuggestionGraphContext | null,
     memoryAddendum?: string,
   ): Promise<EnhancedAISuggestion[]> {
-    const gateway = this.aiService.getGateway();
-    if (!gateway) {
+    if (!this.aiService.getGateway()) {
       throw new Error('AI gateway not available');
     }
 
@@ -507,9 +510,19 @@ export class SuggestionGeneratorService {
       graphContext,
       memoryAddendum,
     );
+    const analytics: LlmAnalyticsContext = {
+      distinctId: input.userId,
+      traceId: `task_suggestions_${input.meetingId}`,
+      groups: { organization: input.organizationId },
+      privacyMode: true,
+      properties: {
+        aiSurface: 'task-suggestion-generation',
+        meetingId: input.meetingId,
+      },
+    };
 
     const { output } = await generateText({
-      model: gateway.languageModel(DEFAULT_MODEL),
+      model: this.aiService.getLanguageModel(DEFAULT_MODEL, analytics),
       messages: [
         { role: 'system', content: systemPrompt },
         { role: 'user', content: userPrompt },

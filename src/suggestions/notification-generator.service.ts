@@ -1,7 +1,11 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { generateText, Output } from 'ai';
 import { z } from 'zod';
-import { VercelAiService, LangfuseService } from '../ai';
+import {
+  VercelAiService,
+  PosthogAnalyticsService,
+  type LlmAnalyticsContext,
+} from '../ai';
 import type { SuggestionWithDetails } from './suggestion.types';
 
 const DEFAULT_MODEL = 'anthropic/claude-haiku-4.5';
@@ -47,7 +51,7 @@ export class NotificationGeneratorService {
 
   constructor(
     private readonly aiService: VercelAiService,
-    private readonly langfuse: LangfuseService,
+    private readonly analytics: PosthogAnalyticsService,
   ) {}
 
   /**
@@ -129,7 +133,7 @@ export class NotificationGeneratorService {
     prompt: string,
     context: string,
   ): Promise<NotificationContent> {
-    const trace = this.langfuse.createTrace({
+    const trace = this.analytics.createTrace({
       name: 'notification-generation',
       input: { context, promptLength: prompt.length },
     });
@@ -153,13 +157,21 @@ Rules:
 Output JSON: { "title": "...", "description": "..." }`;
 
     try {
-      const gateway = this.aiService.getGateway();
-      if (!gateway) {
+      if (!this.aiService.getGateway()) {
         throw new Error('AI gateway not available');
       }
 
+      const analytics: LlmAnalyticsContext = {
+        traceId: `task_notification_${context}_${Date.now()}`,
+        privacyMode: true,
+        properties: {
+          aiSurface: 'task-notification-generation',
+          context,
+        },
+      };
+
       const { output } = await generateText({
-        model: gateway.languageModel(DEFAULT_MODEL),
+        model: this.aiService.getLanguageModel(DEFAULT_MODEL, analytics),
         messages: [
           { role: 'system', content: systemPrompt },
           { role: 'user', content: prompt },
@@ -176,7 +188,7 @@ Output JSON: { "title": "...", "description": "..." }`;
 
       generation?.end({ output: response });
       trace?.update({ output: response });
-      this.langfuse.flush().catch(() => {});
+      this.analytics.flush().catch(() => {});
 
       this.logger.debug(`Generated ${context} notification: ${response.title}`);
       return response;
@@ -184,7 +196,7 @@ Output JSON: { "title": "...", "description": "..." }`;
       const message = error instanceof Error ? error.message : 'Unknown error';
       generation?.end({ output: null, statusMessage: message });
       trace?.update({ output: { error: message } });
-      this.langfuse.flush().catch(() => {});
+      this.analytics.flush().catch(() => {});
       throw error;
     }
   }
