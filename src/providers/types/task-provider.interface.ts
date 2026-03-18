@@ -37,10 +37,7 @@ export interface TaskProvider {
   /**
    * Update an existing task.
    */
-  updateTask(
-    externalId: string,
-    updates: UpdateTaskInput,
-  ): Promise<NormalizedTask>;
+  updateTask(externalId: string, updates: UpdateTaskInput): Promise<NormalizedTask>;
 
   /**
    * Delete a task (soft delete if supported).
@@ -57,17 +54,12 @@ export interface TaskProvider {
   /**
    * List tasks with filtering and pagination.
    */
-  listTasks(
-    options: ListTasksOptions,
-  ): Promise<PaginatedResult<NormalizedTask>>;
+  listTasks(options: ListTasksOptions): Promise<PaginatedResult<NormalizedTask>>;
 
   /**
    * Search tasks by text query.
    */
-  searchTasks(
-    query: string,
-    options?: SearchOptions,
-  ): Promise<NormalizedTask[]>;
+  searchTasks(query: string, options?: SearchOptions): Promise<NormalizedTask[]>;
 
   /**
    * Get tasks updated since a given timestamp (for incremental sync).
@@ -120,9 +112,7 @@ export interface TaskProvider {
   /**
    * Map provider priority to normalized priority.
    */
-  mapPriorityFromProvider(
-    providerPriority: number | string,
-  ): NormalizedTaskPriority;
+  mapPriorityFromProvider(providerPriority: number | string): NormalizedTaskPriority;
 }
 
 /**

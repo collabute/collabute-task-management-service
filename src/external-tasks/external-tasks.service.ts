@@ -19,10 +19,7 @@ import {
 import { TaskProviderFactoryService } from '../providers';
 import { TokenEncryptionService } from '../common';
 import { GatewayMemoryClient } from '../common/clients/gateway-memory.client';
-import {
-  AutoAssignService,
-  type AssigneeSuggestion,
-} from './auto-assign.service';
+import { AutoAssignService, type AssigneeSuggestion } from './auto-assign.service';
 import type {
   NormalizedTask,
   TaskProviderType,
@@ -51,10 +48,7 @@ const LINEAR_TOKEN_URL = 'https://api.linear.app/oauth/token';
 const LINEAR_RECONNECT_REQUIRED_CODE = 'LINEAR_RECONNECT_REQUIRED';
 const LINEAR_AGENT_INSTALL_REQUIRED_CODE = 'LINEAR_AGENT_INSTALL_REQUIRED';
 
-type LinearTokenPolicy =
-  | 'agent_first_fallback'
-  | 'workspace_only'
-  | 'agent_only';
+type LinearTokenPolicy = 'agent_first_fallback' | 'workspace_only' | 'agent_only';
 type LinearTokenSource = 'agent' | 'workspace';
 
 interface LinearTokenRefreshResponse {
@@ -94,10 +88,7 @@ export class ExternalTasksService {
         `Token expired for ${connection.providerType} connection in org ${organizationId}`,
       );
       if (connection.providerType === 'LINEAR') {
-        resolvedConnection = await this.refreshLinearConnection(
-          connection,
-          organizationId,
-        );
+        resolvedConnection = await this.refreshLinearConnection(connection, organizationId);
       } else {
         throw new BadRequestException(
           `${connection.providerType} access token expired. Please reconnect your workspace.`,
@@ -105,9 +96,7 @@ export class ExternalTasksService {
       }
     }
 
-    const decryptedToken = this.tokenEncryption.decrypt(
-      resolvedConnection.accessToken,
-    );
+    const decryptedToken = this.tokenEncryption.decrypt(resolvedConnection.accessToken);
     const config: ProviderConnectionConfig = {
       organizationId,
       connectionId: resolvedConnection.id,
@@ -140,9 +129,7 @@ export class ExternalTasksService {
   }
 
   private getLinearTokenPolicy(): LinearTokenPolicy {
-    const configured = this.configService
-      .get<string>('LINEAR_TOKEN_POLICY')
-      ?.toLowerCase();
+    const configured = this.configService.get<string>('LINEAR_TOKEN_POLICY')?.toLowerCase();
 
     if (
       configured === 'agent_first_fallback' ||
@@ -188,14 +175,10 @@ export class ExternalTasksService {
 
     const response = error.getResponse();
     if (!response || typeof response !== 'object') return false;
-    return (
-      (response as { code?: string }).code === LINEAR_RECONNECT_REQUIRED_CODE
-    );
+    return (response as { code?: string }).code === LINEAR_RECONNECT_REQUIRED_CODE;
   }
 
-  private async getActiveLinearAgentToken(
-    organizationId: string,
-  ): Promise<string | null> {
+  private async getActiveLinearAgentToken(organizationId: string): Promise<string | null> {
     const [installation] = await this.drizzle.db
       .select({ accessToken: linearAgentInstallations.accessToken })
       .from(linearAgentInstallations)
@@ -238,10 +221,7 @@ export class ExternalTasksService {
     operation: (provider: TaskProvider) => Promise<T>,
   ): Promise<T> {
     const executeWithConnection = async (conn: TaskProviderConnection) => {
-      const provider = await this.getProviderForConnection(
-        conn,
-        organizationId,
-      );
+      const provider = await this.getProviderForConnection(conn, organizationId);
       this.logger.debug(
         `Executing Linear operation using workspace token for org ${organizationId}`,
       );
@@ -261,18 +241,12 @@ export class ExternalTasksService {
       this.logger.warn(
         `Workspace token auth failed for org ${organizationId}; attempting one refresh retry`,
       );
-      const refreshed = await this.refreshLinearConnection(
-        connection,
-        organizationId,
-      );
+      const refreshed = await this.refreshLinearConnection(connection, organizationId);
 
       try {
         return await executeWithConnection(refreshed);
       } catch (retryError) {
-        if (
-          this.isReconnectRequiredError(retryError) ||
-          this.isLinearAuthError(retryError)
-        ) {
+        if (this.isReconnectRequiredError(retryError) || this.isLinearAuthError(retryError)) {
           throw this.buildReconnectRequiredException(connection.providerType);
         }
         throw retryError;
@@ -283,10 +257,7 @@ export class ExternalTasksService {
   private async runLinearOperationWithTokenPolicy<T>(
     organizationId: string,
     connection: TaskProviderConnection,
-    operation: (
-      provider: TaskProvider,
-      tokenSource: LinearTokenSource,
-    ) => Promise<T>,
+    operation: (provider: TaskProvider, tokenSource: LinearTokenSource) => Promise<T>,
   ): Promise<T> {
     const policy = this.getLinearTokenPolicy();
 
@@ -321,10 +292,8 @@ export class ExternalTasksService {
       }
     }
 
-    return this.runWorkspaceLinearOperationWithRetry(
-      organizationId,
-      connection,
-      (provider) => operation(provider, 'workspace'),
+    return this.runWorkspaceLinearOperationWithRetry(organizationId, connection, (provider) =>
+      operation(provider, 'workspace'),
     );
   }
 
@@ -346,9 +315,7 @@ export class ExternalTasksService {
     }
 
     try {
-      const decryptedRefreshToken = this.tokenEncryption.decrypt(
-        connection.refreshToken,
-      );
+      const decryptedRefreshToken = this.tokenEncryption.decrypt(connection.refreshToken);
 
       const response = await fetch(LINEAR_TOKEN_URL, {
         method: 'POST',
@@ -371,15 +338,11 @@ export class ExternalTasksService {
 
       const tokenData = (await response.json()) as LinearTokenRefreshResponse;
       if (!tokenData.access_token) {
-        this.logger.warn(
-          `Linear token refresh returned no access token for org ${organizationId}`,
-        );
+        this.logger.warn(`Linear token refresh returned no access token for org ${organizationId}`);
         throw this.buildReconnectRequiredException(connection.providerType);
       }
 
-      const encryptedAccessToken = this.tokenEncryption.encrypt(
-        tokenData.access_token,
-      );
+      const encryptedAccessToken = this.tokenEncryption.encrypt(tokenData.access_token);
       const encryptedRefreshToken = tokenData.refresh_token
         ? this.tokenEncryption.encrypt(tokenData.refresh_token)
         : connection.refreshToken;
@@ -401,9 +364,7 @@ export class ExternalTasksService {
         throw this.buildReconnectRequiredException(connection.providerType);
       }
 
-      this.logger.log(
-        `Refreshed Linear access token for org ${organizationId}`,
-      );
+      this.logger.log(`Refreshed Linear access token for org ${organizationId}`);
       return updatedConnection;
     } catch (error) {
       if (error instanceof BadRequestException) {
@@ -448,10 +409,7 @@ export class ExternalTasksService {
       connection = await this.getConnection(organizationId, providerType);
     }
     if (!connection) return null;
-    const provider = await this.getProviderForConnection(
-      connection,
-      organizationId,
-    );
+    const provider = await this.getProviderForConnection(connection, organizationId);
     return { provider, connection };
   }
 
@@ -511,31 +469,27 @@ export class ExternalTasksService {
 
     try {
       const whereClause = and(...conditions);
-      const { tasks, countResult } = await this.drizzle.db.transaction(
-        async (tx) => {
-          const tasks = await tx
-            .select()
-            .from(externalTasks)
-            .where(whereClause)
-            .orderBy(sql`${externalTasks.externalUpdatedAt} DESC NULLS LAST`)
-            .limit(options?.limit ?? 50)
-            .offset(options?.offset ?? 0);
+      const { tasks, countResult } = await this.drizzle.db.transaction(async (tx) => {
+        const tasks = await tx
+          .select()
+          .from(externalTasks)
+          .where(whereClause)
+          .orderBy(sql`${externalTasks.externalUpdatedAt} DESC NULLS LAST`)
+          .limit(options?.limit ?? 50)
+          .offset(options?.offset ?? 0);
 
-          const [countResult] = await tx
-            .select({ count: sql<number>`count(*)::int` })
-            .from(externalTasks)
-            .where(whereClause);
+        const [countResult] = await tx
+          .select({ count: sql<number>`count(*)::int` })
+          .from(externalTasks)
+          .where(whereClause);
 
-          return { tasks, countResult };
-        },
-      );
+        return { tasks, countResult };
+      });
 
       return { tasks, total: countResult?.count ?? 0 };
     } catch (error) {
       const errorMessage =
-        error instanceof Error
-          ? `${error.name}: ${error.message}`
-          : String(error);
+        error instanceof Error ? `${error.name}: ${error.message}` : String(error);
       this.logger.error(
         `Failed to list tasks for org ${organizationId}: ${errorMessage}`,
         error instanceof Error ? error.stack : String(error),
@@ -576,10 +530,7 @@ export class ExternalTasksService {
       .select()
       .from(externalTasks)
       .where(
-        and(
-          eq(externalTasks.connectionId, connectionId),
-          eq(externalTasks.externalId, externalId),
-        ),
+        and(eq(externalTasks.connectionId, connectionId), eq(externalTasks.externalId, externalId)),
       )
       .limit(1);
 
@@ -622,14 +573,12 @@ export class ExternalTasksService {
             ? await this.runLinearOperationWithTokenPolicy(
                 organizationId,
                 connection,
-                (resolvedProvider) =>
-                  resolvedProvider.getTasksSince(since, options?.projectId),
+                (resolvedProvider) => resolvedProvider.getTasksSince(since, options?.projectId),
               )
             : await provider!.getTasksSince(since, options?.projectId);
       } else {
         const listOptions: ListTasksOptions = {
-          projectId:
-            options?.projectId ?? connection.defaultProjectId ?? undefined,
+          projectId: options?.projectId ?? connection.defaultProjectId ?? undefined,
           limit: 100,
         };
         const response =
@@ -648,10 +597,7 @@ export class ExternalTasksService {
       // Upsert tasks to cache
       for (const task of tasks) {
         try {
-          const existing = await this.getTaskByExternalId(
-            connection.id,
-            task.externalId,
-          );
+          const existing = await this.getTaskByExternalId(connection.id, task.externalId);
 
           if (existing) {
             await this.drizzle.db
@@ -707,9 +653,7 @@ export class ExternalTasksService {
         .set({ lastFullSyncAt: new Date() })
         .where(eq(taskProviderConnections.id, connection.id));
 
-      this.logger.log(
-        `Sync complete: ${result.created} created, ${result.updated} updated`,
-      );
+      this.logger.log(`Sync complete: ${result.created} created, ${result.updated} updated`);
     } catch (error) {
       const msg = error instanceof Error ? error.message : 'Unknown error';
       result.errors.push(`Sync failed: ${msg}`);
@@ -817,15 +761,9 @@ export class ExternalTasksService {
       dueDate?: Date;
       projectId?: string;
     }>,
-  ): Promise<
-    Array<
-      { success: true; task: ExternalTask } | { success: false; error: string }
-    >
-  > {
+  ): Promise<Array<{ success: true; task: ExternalTask } | { success: false; error: string }>> {
     const results = await Promise.allSettled(
-      inputs.map((input) =>
-        this.createInProvider(organizationId, providerType, input),
-      ),
+      inputs.map((input) => this.createInProvider(organizationId, providerType, input)),
     );
 
     return results.map((r) => {
@@ -936,36 +874,34 @@ export class ExternalTasksService {
 
       const whereClause = and(...conditions);
 
-      const [statusCounts, priorityCounts, [overdueResult]] = await Promise.all(
-        [
-          this.drizzle.db
-            .select({
-              status: externalTasks.status,
-              count: sql<number>`count(*)::int`,
-            })
-            .from(externalTasks)
-            .where(whereClause)
-            .groupBy(externalTasks.status),
-          this.drizzle.db
-            .select({
-              priority: externalTasks.priority,
-              count: sql<number>`count(*)::int`,
-            })
-            .from(externalTasks)
-            .where(whereClause)
-            .groupBy(externalTasks.priority),
-          this.drizzle.db
-            .select({ count: sql<number>`count(*)::int` })
-            .from(externalTasks)
-            .where(
-              and(
-                ...conditions,
-                sql`${externalTasks.dueDate} < NOW()`,
-                sql`${externalTasks.status} NOT IN ('DONE', 'CANCELLED')`,
-              ),
+      const [statusCounts, priorityCounts, [overdueResult]] = await Promise.all([
+        this.drizzle.db
+          .select({
+            status: externalTasks.status,
+            count: sql<number>`count(*)::int`,
+          })
+          .from(externalTasks)
+          .where(whereClause)
+          .groupBy(externalTasks.status),
+        this.drizzle.db
+          .select({
+            priority: externalTasks.priority,
+            count: sql<number>`count(*)::int`,
+          })
+          .from(externalTasks)
+          .where(whereClause)
+          .groupBy(externalTasks.priority),
+        this.drizzle.db
+          .select({ count: sql<number>`count(*)::int` })
+          .from(externalTasks)
+          .where(
+            and(
+              ...conditions,
+              sql`${externalTasks.dueDate} < NOW()`,
+              sql`${externalTasks.status} NOT IN ('DONE', 'CANCELLED')`,
             ),
-        ],
-      );
+          ),
+      ]);
 
       const byStatus: Record<string, number> = {};
       let total = 0;
@@ -990,9 +926,7 @@ export class ExternalTasksService {
         `Failed to get task stats for org ${organizationId}`,
         error instanceof Error ? error.stack : String(error),
       );
-      throw new InternalServerErrorException(
-        'Failed to retrieve task statistics',
-      );
+      throw new InternalServerErrorException('Failed to retrieve task statistics');
     }
   }
 
@@ -1023,11 +957,7 @@ export class ExternalTasksService {
 
       const conditions = [
         eq(externalTasks.organizationId, organizationId),
-        or(
-          ...externalUserIds.map((id) =>
-            eq(externalTasks.assigneeExternalId, id),
-          ),
-        ),
+        or(...externalUserIds.map((id) => eq(externalTasks.assigneeExternalId, id))),
       ];
 
       if (options?.providerType) {
@@ -1035,9 +965,7 @@ export class ExternalTasksService {
       }
 
       if (!options?.includeCompleted) {
-        conditions.push(
-          sql`${externalTasks.status} NOT IN ('DONE', 'CANCELLED')`,
-        );
+        conditions.push(sql`${externalTasks.status} NOT IN ('DONE', 'CANCELLED')`);
       }
 
       const tasks = await this.drizzle.db
@@ -1050,9 +978,7 @@ export class ExternalTasksService {
         )
         .limit(options?.limit ?? 20);
 
-      const overdue = tasks.filter(
-        (t) => t.dueDate && new Date(t.dueDate) < new Date(),
-      ).length;
+      const overdue = tasks.filter((t) => t.dueDate && new Date(t.dueDate) < new Date()).length;
 
       return { tasks, overdue };
     } catch (error) {
@@ -1108,9 +1034,7 @@ export class ExternalTasksService {
         `Failed to get overdue tasks for org ${organizationId}`,
         error instanceof Error ? error.stack : String(error),
       );
-      throw new InternalServerErrorException(
-        'Failed to retrieve overdue tasks',
-      );
+      throw new InternalServerErrorException('Failed to retrieve overdue tasks');
     }
   }
 
@@ -1149,9 +1073,7 @@ export class ExternalTasksService {
         `Failed to get recent activity for org ${organizationId}`,
         error instanceof Error ? error.stack : String(error),
       );
-      throw new InternalServerErrorException(
-        'Failed to retrieve recent activity',
-      );
+      throw new InternalServerErrorException('Failed to retrieve recent activity');
     }
   }
 
@@ -1161,9 +1083,7 @@ export class ExternalTasksService {
   async getTeamMembers(
     organizationId: string,
     providerType: TaskProviderType,
-  ): Promise<
-    Array<{ externalId: string; displayName: string; email: string | null }>
-  > {
+  ): Promise<Array<{ externalId: string; displayName: string; email: string | null }>> {
     const connection = await this.getConnection(organizationId, providerType);
     if (!connection) {
       return [];
@@ -1180,16 +1100,10 @@ export class ExternalTasksService {
         );
       }
 
-      const provider = await this.getProviderForConnection(
-        connection,
-        organizationId,
-      );
+      const provider = await this.getProviderForConnection(connection, organizationId);
       return await provider.getUsers(projectId);
     } catch (error) {
-      if (
-        this.isReconnectRequiredError(error) ||
-        this.isLinearAuthError(error)
-      ) {
+      if (this.isReconnectRequiredError(error) || this.isLinearAuthError(error)) {
         throw this.buildReconnectRequiredException(providerType);
       }
       this.logger.error(`Failed to get team members: ${error}`);
@@ -1212,19 +1126,10 @@ export class ExternalTasksService {
 
     // Fetch team members and graph context in parallel
     const [teamMembers, graphResponse] = await Promise.all([
-      this.getTeamMembers(
-        organizationId,
-        task.providerType as TaskProviderType,
-      ).catch((error) => {
+      this.getTeamMembers(organizationId, task.providerType as TaskProviderType).catch((error) => {
         // Re-throw auth/expiry errors so the client sees them
-        if (
-          error instanceof BadRequestException ||
-          this.isLinearAuthError(error)
-        )
-          throw error;
-        this.logger.error(
-          `Failed to get team members for auto-assign: ${error}`,
-        );
+        if (error instanceof BadRequestException || this.isLinearAuthError(error)) throw error;
+        this.logger.error(`Failed to get team members for auto-assign: ${error}`);
         return [] as Awaited<ReturnType<typeof this.getTeamMembers>>;
       }),
       this.gatewayMemory.getAutoAssignContext({

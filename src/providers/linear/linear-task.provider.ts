@@ -72,16 +72,11 @@ export class LinearTaskProvider implements TaskProvider {
     }
     const token = this.config.accessToken;
     // Log first 10 chars to verify token format (should start with lin_api_ or similar)
-    this.logger.debug(
-      `Using token starting with: ${token.substring(0, 10)}...`,
-    );
+    this.logger.debug(`Using token starting with: ${token.substring(0, 10)}...`);
     return token;
   }
 
-  private async executeQuery<T>(
-    query: string,
-    variables?: Record<string, unknown>,
-  ): Promise<T> {
+  private async executeQuery<T>(query: string, variables?: Record<string, unknown>): Promise<T> {
     const response = await fetch(this.apiUrl, {
       method: 'POST',
       headers: {
@@ -93,17 +88,13 @@ export class LinearTaskProvider implements TaskProvider {
 
     if (!response.ok) {
       const errorBody = await response.text();
-      this.logger.error(
-        `Linear API request failed: ${response.status} - ${errorBody}`,
-      );
+      this.logger.error(`Linear API request failed: ${response.status} - ${errorBody}`);
       if (response.status === 401) {
         throw new Error(
           'Linear access token is invalid or expired. Please reconnect your Linear workspace.',
         );
       }
-      throw new Error(
-        `Linear API request failed: ${response.status} - ${errorBody}`,
-      );
+      throw new Error(`Linear API request failed: ${response.status} - ${errorBody}`);
     }
 
     const result = (await response.json()) as {
@@ -112,9 +103,7 @@ export class LinearTaskProvider implements TaskProvider {
     };
 
     if (result.errors?.length) {
-      throw new Error(
-        `Linear API error: ${result.errors.map((e) => e.message).join(', ')}`,
-      );
+      throw new Error(`Linear API error: ${result.errors.map((e) => e.message).join(', ')}`);
     }
 
     if (!result.data) {
@@ -189,16 +178,11 @@ export class LinearTaskProvider implements TaskProvider {
       throw new Error('Failed to create Linear issue');
     }
 
-    this.logger.log(
-      `Created Linear issue ${data.issueCreate.issue.identifier}`,
-    );
+    this.logger.log(`Created Linear issue ${data.issueCreate.issue.identifier}`);
     return this.toNormalizedTask(data.issueCreate.issue);
   }
 
-  async updateTask(
-    externalId: string,
-    updates: UpdateTaskInput,
-  ): Promise<NormalizedTask> {
+  async updateTask(externalId: string, updates: UpdateTaskInput): Promise<NormalizedTask> {
     const mutation = `
       mutation($id: String!, $input: IssueUpdateInput!) {
         issueUpdate(id: $id, input: $input) {
@@ -215,14 +199,10 @@ export class LinearTaskProvider implements TaskProvider {
 
     const input: Record<string, unknown> = {};
     if (updates.title !== undefined) input.title = updates.title;
-    if (updates.description !== undefined)
-      input.description = updates.description;
-    if (updates.assigneeExternalId !== undefined)
-      input.assigneeId = updates.assigneeExternalId;
-    if (updates.priority !== undefined)
-      input.priority = mapPriorityToLinear(updates.priority);
-    if (updates.dueDate !== undefined)
-      input.dueDate = updates.dueDate?.toISOString() ?? null;
+    if (updates.description !== undefined) input.description = updates.description;
+    if (updates.assigneeExternalId !== undefined) input.assigneeId = updates.assigneeExternalId;
+    if (updates.priority !== undefined) input.priority = mapPriorityToLinear(updates.priority);
+    if (updates.dueDate !== undefined) input.dueDate = updates.dueDate?.toISOString() ?? null;
 
     const data = await this.executeQuery<{
       issueUpdate: { success: boolean; issue?: LinearIssue };
@@ -232,9 +212,7 @@ export class LinearTaskProvider implements TaskProvider {
       throw new Error('Failed to update Linear issue');
     }
 
-    this.logger.log(
-      `Updated Linear issue ${data.issueUpdate.issue.identifier}`,
-    );
+    this.logger.log(`Updated Linear issue ${data.issueUpdate.issue.identifier}`);
     return this.toNormalizedTask(data.issueUpdate.issue);
   }
 
@@ -280,9 +258,7 @@ export class LinearTaskProvider implements TaskProvider {
     }
   }
 
-  async listTasks(
-    options: ListTasksOptions,
-  ): Promise<PaginatedResult<NormalizedTask>> {
+  async listTasks(options: ListTasksOptions): Promise<PaginatedResult<NormalizedTask>> {
     const query = `
       query($teamId: ID, $first: Int, $after: String) {
         issues(
@@ -313,9 +289,7 @@ export class LinearTaskProvider implements TaskProvider {
       after: options.cursor,
     });
 
-    const items = data.issues.nodes.map((issue) =>
-      this.toNormalizedTask(issue),
-    );
+    const items = data.issues.nodes.map((issue) => this.toNormalizedTask(issue));
 
     // Filter by status if specified
     const filtered = options.statuses?.length
@@ -329,10 +303,7 @@ export class LinearTaskProvider implements TaskProvider {
     };
   }
 
-  async searchTasks(
-    searchQuery: string,
-    options?: SearchOptions,
-  ): Promise<NormalizedTask[]> {
+  async searchTasks(searchQuery: string, options?: SearchOptions): Promise<NormalizedTask[]> {
     const query = `
       query($query: String!, $first: Int) {
         issueSearch(query: $query, first: $first) {
@@ -356,10 +327,7 @@ export class LinearTaskProvider implements TaskProvider {
     return data.issueSearch.nodes.map((issue) => this.toNormalizedTask(issue));
   }
 
-  async getTasksSince(
-    since: Date,
-    projectId?: string,
-  ): Promise<NormalizedTask[]> {
+  async getTasksSince(since: Date, projectId?: string): Promise<NormalizedTask[]> {
     const query = `
       query($teamId: ID, $since: DateTimeOrDuration!) {
         issues(
@@ -501,13 +469,9 @@ export class LinearTaskProvider implements TaskProvider {
     return mapPriorityToLinear(priority);
   }
 
-  mapPriorityFromProvider(
-    providerPriority: number | string,
-  ): NormalizedTaskPriority {
+  mapPriorityFromProvider(providerPriority: number | string): NormalizedTaskPriority {
     const numPriority =
-      typeof providerPriority === 'string'
-        ? parseInt(providerPriority, 10)
-        : providerPriority;
+      typeof providerPriority === 'string' ? parseInt(providerPriority, 10) : providerPriority;
     return mapPriorityFromLinear(numPriority);
   }
 }

@@ -79,22 +79,16 @@ export class RecommendationTaskService {
   /**
    * Create a task suggestion from a build recommendation
    */
-  async createTaskFromRecommendation(
-    dto: CreateTaskFromRecommendationDto,
-  ): Promise<string> {
+  async createTaskFromRecommendation(dto: CreateTaskFromRecommendationDto): Promise<string> {
     // Fetch recommendation from gateway
-    const recommendation = await this.fetchRecommendation(
-      dto.recommendationId,
-      dto.organizationId,
-    );
+    const recommendation = await this.fetchRecommendation(dto.recommendationId, dto.organizationId);
 
     if (!recommendation) {
       throw new Error(`Recommendation ${dto.recommendationId} not found`);
     }
 
     // Generate task suggestion using AI
-    const generatedSuggestion =
-      await this.generateTaskSuggestion(recommendation);
+    const generatedSuggestion = await this.generateTaskSuggestion(recommendation);
 
     // Create the task suggestion directly in database
     const db = this.drizzle.db;
@@ -184,8 +178,7 @@ export class RecommendationTaskService {
           .join('\n')
           .toLowerCase();
         const overlap = tokens.length
-          ? tokens.filter((token) => searchable.includes(token)).length /
-            tokens.length
+          ? tokens.filter((token) => searchable.includes(token)).length / tokens.length
           : 0;
         const confidence = Number(row.confidence ?? 0.5);
         const score = Number((0.7 * overlap + 0.3 * confidence).toFixed(4));
@@ -225,10 +218,7 @@ export class RecommendationTaskService {
 
     const top = input.evidence.slice(0, 3);
     const bullets = top
-      .map(
-        (item, index) =>
-          `${index + 1}. ${item.title} (score ${item.score.toFixed(2)})`,
-      )
+      .map((item, index) => `${index + 1}. ${item.title} (score ${item.score.toFixed(2)})`)
       .join('\n');
 
     const answer = `Top recommendation evidence for "${input.query}":\n${bullets}`;
@@ -320,13 +310,8 @@ Create a task that captures the work needed to implement this recommendation.`;
   /**
    * Generate fallback suggestion without AI
    */
-  private generateFallbackSuggestion(
-    recommendation: BuildRecommendation,
-  ): GeneratedTaskSuggestion {
-    const priorityMap: Record<
-      string,
-      'NONE' | 'LOW' | 'MEDIUM' | 'HIGH' | 'URGENT'
-    > = {
+  private generateFallbackSuggestion(recommendation: BuildRecommendation): GeneratedTaskSuggestion {
+    const priorityMap: Record<string, 'NONE' | 'LOW' | 'MEDIUM' | 'HIGH' | 'URGENT'> = {
       critical: 'URGENT',
       high: 'HIGH',
       medium: 'MEDIUM',
@@ -361,19 +346,16 @@ Create a task that captures the work needed to implement this recommendation.`;
 
     return {
       suggestedTitle: suggestion.suggestedTitle || recommendation.title,
-      suggestedDescription:
-        suggestion.suggestedDescription || recommendation.description,
+      suggestedDescription: suggestion.suggestedDescription || recommendation.description,
       suggestedPriority: validPriorities.includes(suggestion.suggestedPriority)
         ? suggestion.suggestedPriority
         : 'MEDIUM',
       confidence: Math.max(0, Math.min(1, suggestion.confidence || 0.85)),
       confidenceFactors: {
-        explicitAssignment:
-          suggestion.confidenceFactors?.explicitAssignment ?? 0.9,
+        explicitAssignment: suggestion.confidenceFactors?.explicitAssignment ?? 0.9,
         agreementSignals: suggestion.confidenceFactors?.agreementSignals ?? 0.8,
         negationSignals: suggestion.confidenceFactors?.negationSignals ?? 0.0,
-        actionLanguageStrength:
-          suggestion.confidenceFactors?.actionLanguageStrength ?? 0.85,
+        actionLanguageStrength: suggestion.confidenceFactors?.actionLanguageStrength ?? 0.85,
         specificity: suggestion.confidenceFactors?.specificity ?? 0.8,
       },
     };
@@ -404,10 +386,7 @@ Create a task that captures the work needed to implement this recommendation.`;
 
       return response.json();
     } catch (error) {
-      this.logger.error(
-        `Failed to fetch recommendation ${recommendationId}`,
-        error,
-      );
+      this.logger.error(`Failed to fetch recommendation ${recommendationId}`, error);
       return null;
     }
   }
@@ -432,10 +411,7 @@ Create a task that captures the work needed to implement this recommendation.`;
         },
       );
     } catch (error) {
-      this.logger.warn(
-        `Failed to link recommendation ${recommendationId} to task`,
-        error,
-      );
+      this.logger.warn(`Failed to link recommendation ${recommendationId} to task`, error);
     }
   }
 
@@ -476,9 +452,7 @@ Create a task that captures the work needed to implement this recommendation.`;
     return references;
   }
 
-  private extractRecommendationId(
-    sourceContext: string | null,
-  ): string | null {
+  private extractRecommendationId(sourceContext: string | null): string | null {
     if (!sourceContext) {
       return null;
     }

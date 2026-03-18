@@ -36,14 +36,11 @@ export class LinearSyncService {
       .from(linearWorkspaces)
       .where(eq(linearWorkspaces.organizationId, organizationId))
       .limit(1);
-    if (!workspace)
-      throw new BadRequestException('No Linear workspace connected');
+    if (!workspace) throw new BadRequestException('No Linear workspace connected');
 
     const resolvedTeamId = teamId ?? workspace.defaultTeamId;
     if (!resolvedTeamId)
-      throw new BadRequestException(
-        'No team ID provided and no default team set',
-      );
+      throw new BadRequestException('No team ID provided and no default team set');
 
     const [task] = await this.drizzle.db
       .select({
@@ -144,9 +141,7 @@ export class LinearSyncService {
           })
           .where(eq(taskLinearIssues.id, syncRecordId));
 
-        this.logger.log(
-          `Synced task ${taskId} to Linear issue ${issue.identifier}`,
-        );
+        this.logger.log(`Synced task ${taskId} to Linear issue ${issue.identifier}`);
         return {
           taskId,
           linearIssueId: issue.id,
@@ -155,8 +150,7 @@ export class LinearSyncService {
           syncStatus: 'SYNCED' as const,
         };
       } catch (error) {
-        const errorMessage =
-          error instanceof Error ? error.message : 'Unknown error';
+        const errorMessage = error instanceof Error ? error.message : 'Unknown error';
         await tx
           .update(taskLinearIssues)
           .set({ syncStatus: 'FAILED', syncError: errorMessage })
@@ -189,17 +183,13 @@ export class LinearSyncService {
     };
   }
 
-  async retrySyncTask(
-    organizationId: string,
-    taskId: string,
-  ): Promise<LinearIssueSyncResult> {
+  async retrySyncTask(organizationId: string, taskId: string): Promise<LinearIssueSyncResult> {
     const [syncRecord] = await this.drizzle.db
       .select()
       .from(taskLinearIssues)
       .where(eq(taskLinearIssues.taskId, taskId))
       .limit(1);
-    if (!syncRecord)
-      throw new BadRequestException('No sync record found for this task');
+    if (!syncRecord) throw new BadRequestException('No sync record found for this task');
     if (syncRecord.syncStatus === 'SYNCED') {
       return {
         taskId,
@@ -214,11 +204,7 @@ export class LinearSyncService {
       .from(linearWorkspaces)
       .where(eq(linearWorkspaces.id, syncRecord.workspaceId))
       .limit(1);
-    return this.syncTaskToLinear(
-      organizationId,
-      taskId,
-      workspace?.defaultTeamId ?? undefined,
-    );
+    return this.syncTaskToLinear(organizationId, taskId, workspace?.defaultTeamId ?? undefined);
   }
 
   /**

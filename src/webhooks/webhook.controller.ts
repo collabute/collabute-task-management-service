@@ -42,11 +42,7 @@ export class WebhookController {
     // Get raw body for signature verification
     const rawBody = req.rawBody?.toString() ?? JSON.stringify(payload);
 
-    await this.webhookService.processLinearWebhook(
-      rawBody,
-      signature ?? '',
-      payload,
-    );
+    await this.webhookService.processLinearWebhook(rawBody, signature ?? '', payload);
 
     return { received: true };
   }

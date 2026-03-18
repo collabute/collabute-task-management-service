@@ -1,24 +1,15 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { generateText, Output, NoObjectGeneratedError } from 'ai';
 import { z } from 'zod';
-import {
-  VercelAiService,
-  type LlmAnalyticsContext,
-} from '../ai/vercel-ai.service';
+import { VercelAiService, type LlmAnalyticsContext } from '../ai/vercel-ai.service';
 import { PosthogAnalyticsService } from '../ai/posthog-analytics.service';
 
 const DEFAULT_MODEL = 'anthropic/claude-haiku-4.5';
 
 const AssigneeSuggestionSchema = z.object({
-  memberExternalId: z
-    .string()
-    .describe('The exact external ID of the team member from the list'),
+  memberExternalId: z.string().describe('The exact external ID of the team member from the list'),
   memberName: z.string().describe('Display name of the suggested team member'),
-  confidence: z
-    .number()
-    .min(0)
-    .max(1)
-    .describe('Confidence score between 0.0 and 1.0'),
+  confidence: z.number().min(0).max(1).describe('Confidence score between 0.0 and 1.0'),
   reason: z.string().describe('Brief reason for the suggestion'),
   signals: z
     .array(z.string())
@@ -121,9 +112,7 @@ export class AutoAssignService {
         .filter((s) => validIds.has(s.memberExternalId))
         .slice(0, 3);
 
-      this.logger.log(
-        `Auto-assign: ${filtered.length} suggestions for task=${task.id}`,
-      );
+      this.logger.log(`Auto-assign: ${filtered.length} suggestions for task=${task.id}`);
 
       if (trace) {
         trace.update({ output: filtered });
@@ -133,12 +122,9 @@ export class AutoAssignService {
       return filtered;
     } catch (error) {
       if (NoObjectGeneratedError.isInstance(error)) {
-        this.logger.warn(
-          `Auto-assign schema mismatch — raw text: ${error.text?.slice(0, 200)}`,
-        );
+        this.logger.warn(`Auto-assign schema mismatch — raw text: ${error.text?.slice(0, 200)}`);
       } else {
-        const message =
-          error instanceof Error ? error.message : 'Unknown error';
+        const message = error instanceof Error ? error.message : 'Unknown error';
         this.logger.error(`Auto-assign AI call failed: ${message}`);
       }
 
@@ -186,9 +172,7 @@ Return a JSON array of assignee suggestions.`;
       const ctx = graphContext.find(
         (g) =>
           g.name.toLowerCase() === m.displayName.toLowerCase() ||
-          g.name
-            .toLowerCase()
-            .includes(m.displayName.split(' ')[0].toLowerCase()),
+          g.name.toLowerCase().includes(m.displayName.split(' ')[0].toLowerCase()),
       );
 
       const stats = ctx
@@ -234,9 +218,7 @@ Suggest 2-3 best assignees for this task.`;
         const ctx = graphContext.find(
           (g) =>
             g.name.toLowerCase() === m.displayName.toLowerCase() ||
-            g.name
-              .toLowerCase()
-              .includes(m.displayName.split(' ')[0].toLowerCase()),
+            g.name.toLowerCase().includes(m.displayName.split(' ')[0].toLowerCase()),
         );
         return { member: m, ctx };
       })
@@ -246,13 +228,9 @@ Suggest 2-3 best assignees for this task.`;
         const bCtx = b.ctx!;
         // Lower workload is better, higher expertise is better
         const aScore =
-          aCtx.completedSimilarTasks * 2 +
-          aCtx.topicExpertiseScore -
-          aCtx.assignedTaskCount;
+          aCtx.completedSimilarTasks * 2 + aCtx.topicExpertiseScore - aCtx.assignedTaskCount;
         const bScore =
-          bCtx.completedSimilarTasks * 2 +
-          bCtx.topicExpertiseScore -
-          bCtx.assignedTaskCount;
+          bCtx.completedSimilarTasks * 2 + bCtx.topicExpertiseScore - bCtx.assignedTaskCount;
         return bScore - aScore;
       });
 

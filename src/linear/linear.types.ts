@@ -6,9 +6,7 @@ export const LinearOAuthCallbackSchema = z.object({
   state: z.string().optional(),
 });
 
-export type LinearOAuthCallbackInput = z.infer<
-  typeof LinearOAuthCallbackSchema
->;
+export type LinearOAuthCallbackInput = z.infer<typeof LinearOAuthCallbackSchema>;
 
 // Team Selection Schema
 export const SetDefaultTeamSchema = z.object({

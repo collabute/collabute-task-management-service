@@ -53,14 +53,10 @@ export class InboxClient {
   }
 
   isAvailable(): boolean {
-    return Boolean(
-      this.gatewayUrl && this.internalKey && this.meetingServiceUrl,
-    );
+    return Boolean(this.gatewayUrl && this.internalKey && this.meetingServiceUrl);
   }
 
-  async createAndEmitNotification(
-    input: CreateNotificationInput,
-  ): Promise<void> {
+  async createAndEmitNotification(input: CreateNotificationInput): Promise<void> {
     if (!this.gatewayUrl || !this.internalKey) {
       this.logger.warn(
         'API_GATEWAY_URL or INTERNAL_SERVICE_KEY not configured, skipping inbox create',
@@ -74,9 +70,7 @@ export class InboxClient {
     if (this.meetingServiceUrl) {
       await this.emitViaMeetingService(input.userId, notification);
     } else {
-      this.logger.debug(
-        'MEETING_SERVICE_URL not configured, notification created but not emitted',
-      );
+      this.logger.debug('MEETING_SERVICE_URL not configured, notification created but not emitted');
     }
   }
 
@@ -112,9 +106,7 @@ export class InboxClient {
 
       if (!response.ok) {
         const errorBody = await response.text().catch(() => 'Unknown error');
-        this.logger.error(
-          `Gateway inbox create failed: ${response.status} - ${errorBody}`,
-        );
+        this.logger.error(`Gateway inbox create failed: ${response.status} - ${errorBody}`);
         return null;
       }
 

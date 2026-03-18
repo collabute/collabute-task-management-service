@@ -1,8 +1,5 @@
 import { Injectable } from '@nestjs/common';
-import type {
-  MeetingParticipantContext,
-  LinearTeamMember,
-} from './suggestion.types';
+import type { MeetingParticipantContext, LinearTeamMember } from './suggestion.types';
 
 export interface ResolvedAssignee {
   linearUserId: string;
@@ -28,10 +25,7 @@ export class AssigneeResolverService {
    * 2. First name match with meeting participant, then match to Linear
    * 3. Fuzzy matching (Levenshtein distance)
    */
-  resolveAssignee(
-    name: string,
-    context: AssigneeResolverContext,
-  ): ResolvedAssignee | null {
+  resolveAssignee(name: string, context: AssigneeResolverContext): ResolvedAssignee | null {
     const { participants = [], linearTeamMembers = [] } = context;
     const normalizedName = this.normalizeName(name);
 
@@ -43,8 +37,7 @@ export class AssigneeResolverService {
     const exactMatch = linearTeamMembers.find(
       (member) =>
         this.normalizeName(member.displayName) === normalizedName ||
-        this.normalizeName(member.email?.split('@')[0] ?? '') ===
-          normalizedName,
+        this.normalizeName(member.email?.split('@')[0] ?? '') === normalizedName,
     );
 
     if (exactMatch) {
@@ -61,9 +54,7 @@ export class AssigneeResolverService {
     // 2. Try first name match
     const firstName = normalizedName.split(' ')[0];
     const firstNameMatches = linearTeamMembers.filter((member) => {
-      const memberFirstName = this.normalizeName(member.displayName).split(
-        ' ',
-      )[0];
+      const memberFirstName = this.normalizeName(member.displayName).split(' ')[0];
       return memberFirstName === firstName;
     });
 
@@ -89,9 +80,7 @@ export class AssigneeResolverService {
     if (matchingParticipant?.email) {
       // Try to find Linear member by email
       const emailMatch = linearTeamMembers.find(
-        (member) =>
-          member.email?.toLowerCase() ===
-          matchingParticipant.email?.toLowerCase(),
+        (member) => member.email?.toLowerCase() === matchingParticipant.email?.toLowerCase(),
       );
 
       if (emailMatch) {
@@ -172,10 +161,7 @@ export class AssigneeResolverService {
       .replace(/\s+/g, ' ');
   }
 
-  private findFuzzyMatch(
-    targetName: string,
-    members: LinearTeamMember[],
-  ): ResolvedAssignee | null {
+  private findFuzzyMatch(targetName: string, members: LinearTeamMember[]): ResolvedAssignee | null {
     let bestMatch: { member: LinearTeamMember; distance: number } | null = null;
     const targetLength = targetName.length;
 

@@ -47,9 +47,7 @@ export class WebhookService {
     signature: string,
     payload: LinearWebhookPayload,
   ): Promise<{ processed: boolean; eventType: string }> {
-    this.logger.log(
-      `Received Linear webhook: ${payload.type}/${payload.action}`,
-    );
+    this.logger.log(`Received Linear webhook: ${payload.type}/${payload.action}`);
 
     // Find connection by webhook ID or organization ID
     const connection = await this.findLinearConnection(payload);
@@ -63,11 +61,7 @@ export class WebhookService {
 
     // Verify signature if webhook secret is configured
     if (connection.webhookSecret) {
-      const isValid = this.verifyLinearSignature(
-        rawBody,
-        signature,
-        connection.webhookSecret,
-      );
+      const isValid = this.verifyLinearSignature(rawBody, signature, connection.webhookSecret);
       if (!isValid) {
         throw new BadRequestException('Invalid webhook signature');
       }
@@ -149,9 +143,7 @@ export class WebhookService {
     );
 
     if (existing) {
-      this.logger.debug(
-        `Issue ${issueData.identifier} already cached, updating`,
-      );
+      this.logger.debug(`Issue ${issueData.identifier} already cached, updating`);
       await this.updateCachedTask(existing.id, issueData);
       return;
     }
@@ -183,10 +175,7 @@ export class WebhookService {
     externalId: string,
     issueData: Record<string, unknown>,
   ): Promise<void> {
-    const existing = await this.externalTasksService.getTaskByExternalId(
-      connection.id,
-      externalId,
-    );
+    const existing = await this.externalTasksService.getTaskByExternalId(connection.id, externalId);
 
     if (!existing) {
       await this.handleIssueCreated(connection, issueData);
@@ -201,10 +190,7 @@ export class WebhookService {
     connection: ConnectionRecord,
     externalId: string,
   ): Promise<void> {
-    const existing = await this.externalTasksService.getTaskByExternalId(
-      connection.id,
-      externalId,
-    );
+    const existing = await this.externalTasksService.getTaskByExternalId(connection.id, externalId);
 
     if (!existing) return;
 
@@ -250,10 +236,7 @@ export class WebhookService {
     if (!issueId) return;
 
     // Find the cached task
-    const task = await this.externalTasksService.getTaskByExternalId(
-      connection.id,
-      issueId,
-    );
+    const task = await this.externalTasksService.getTaskByExternalId(connection.id, issueId);
 
     if (!task) {
       this.logger.debug(`Comment for uncached issue ${issueId}, skipping`);
@@ -269,20 +252,14 @@ export class WebhookService {
       externalUserName: user?.name ?? null,
       body: commentData.body as string,
       bodyHtml: (commentData.bodyData as string) ?? null,
-      externalCreatedAt: commentData.createdAt
-        ? new Date(commentData.createdAt as string)
-        : null,
-      externalUpdatedAt: commentData.updatedAt
-        ? new Date(commentData.updatedAt as string)
-        : null,
+      externalCreatedAt: commentData.createdAt ? new Date(commentData.createdAt as string) : null,
+      externalUpdatedAt: commentData.updatedAt ? new Date(commentData.updatedAt as string) : null,
     });
 
     this.logger.log(`Cached comment on ${task.externalKey}`);
   }
 
-  private async handleCommentUpdated(
-    commentData: Record<string, unknown>,
-  ): Promise<void> {
+  private async handleCommentUpdated(commentData: Record<string, unknown>): Promise<void> {
     const externalId = commentData.id as string;
 
     await this.drizzle.db
@@ -290,9 +267,7 @@ export class WebhookService {
       .set({
         body: commentData.body as string,
         bodyHtml: (commentData.bodyData as string) ?? null,
-        externalUpdatedAt: commentData.updatedAt
-          ? new Date(commentData.updatedAt as string)
-          : null,
+        externalUpdatedAt: commentData.updatedAt ? new Date(commentData.updatedAt as string) : null,
         lastSyncedAt: new Date(),
       })
       .where(eq(externalTaskComments.externalId, externalId));
@@ -300,9 +275,7 @@ export class WebhookService {
     this.logger.debug(`Updated comment ${externalId}`);
   }
 
-  private async handleCommentDeleted(
-    commentData: Record<string, unknown>,
-  ): Promise<void> {
+  private async handleCommentDeleted(commentData: Record<string, unknown>): Promise<void> {
     const externalId = commentData.id as string;
 
     await this.drizzle.db
@@ -332,9 +305,7 @@ export class WebhookService {
             })
             .where(eq(taskProviderConnections.id, connection.id));
 
-          this.logger.log(
-            `Updated default project name to ${projectData.name}`,
-          );
+          this.logger.log(`Updated default project name to ${projectData.name}`);
         }
         break;
 
@@ -438,9 +409,7 @@ export class WebhookService {
     payload: LinearWebhookPayload,
   ): Promise<void> {
     if (payload.action === 'revoked') {
-      this.logger.warn(
-        `OAuth access revoked for connection ${connection.id}, disabling sync`,
-      );
+      this.logger.warn(`OAuth access revoked for connection ${connection.id}, disabling sync`);
 
       // Disable the connection (don't delete - preserve history)
       await this.drizzle.db
@@ -492,11 +461,7 @@ export class WebhookService {
     return null;
   }
 
-  private verifyLinearSignature(
-    rawBody: string,
-    signature: string,
-    secret: string,
-  ): boolean {
+  private verifyLinearSignature(rawBody: string, signature: string, secret: string): boolean {
     const hmac = createHmac('sha256', secret);
     hmac.update(rawBody);
     const expected = hmac.digest('hex');
@@ -515,9 +480,7 @@ export class WebhookService {
         status: this.mapLinearStatus(issueData),
         priority: mapPriorityFromLinear((issueData.priority as number) ?? 0),
         assigneeExternalId: (issueData.assigneeId as string) ?? null,
-        dueDate: issueData.dueDate
-          ? new Date(issueData.dueDate as string)
-          : null,
+        dueDate: issueData.dueDate ? new Date(issueData.dueDate as string) : null,
         externalUpdatedAt: new Date(issueData.updatedAt as string),
         lastSyncedAt: new Date(),
       })

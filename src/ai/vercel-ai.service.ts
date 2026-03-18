@@ -30,19 +30,11 @@ export class VercelAiService implements OnModuleDestroy {
 
   constructor(private readonly configService: ConfigService) {
     this.apiKey = this.configService.get<string>('AI_GATEWAY_API_KEY', '');
-    const posthogApiKey = this.configService.get<string>(
-      'POSTHOG_PROJECT_API_KEY',
-      '',
-    );
-    const posthogHost = this.configService.get<string>(
-      'POSTHOG_HOST',
-      'https://us.i.posthog.com',
-    );
+    const posthogApiKey = this.configService.get<string>('POSTHOG_PROJECT_API_KEY', '');
+    const posthogHost = this.configService.get<string>('POSTHOG_HOST', 'https://us.i.posthog.com');
 
     if (!this.apiKey) {
-      this.logger.warn(
-        'AI_GATEWAY_API_KEY not configured - AI features disabled',
-      );
+      this.logger.warn('AI_GATEWAY_API_KEY not configured - AI features disabled');
       this.gateway = null;
     } else {
       this.gateway = createGateway({
@@ -52,9 +44,7 @@ export class VercelAiService implements OnModuleDestroy {
 
     if (!posthogApiKey) {
       this.posthogClient = null;
-      this.logger.warn(
-        'POSTHOG_PROJECT_API_KEY not configured - LLM analytics disabled',
-      );
+      this.logger.warn('POSTHOG_PROJECT_API_KEY not configured - LLM analytics disabled');
     } else {
       this.posthogClient = new PostHog(posthogApiKey, {
         host: posthogHost,
@@ -63,10 +53,7 @@ export class VercelAiService implements OnModuleDestroy {
     }
   }
 
-  private withPosthogTracing<TModel>(
-    model: TModel,
-    analytics?: LlmAnalyticsContext,
-  ): TModel {
+  private withPosthogTracing<TModel>(model: TModel, analytics?: LlmAnalyticsContext): TModel {
     if (!this.posthogClient) return model;
     this.identifyForTracing(analytics);
     return withTracing(model as Parameters<typeof withTracing>[0], this.posthogClient, {
@@ -85,10 +72,7 @@ export class VercelAiService implements OnModuleDestroy {
     if (!this.gateway) {
       throw new Error('AI Gateway not configured');
     }
-    return this.withPosthogTracing(
-      this.gateway.languageModel(modelId),
-      analytics,
-    );
+    return this.withPosthogTracing(this.gateway.languageModel(modelId), analytics);
   }
 
   isAvailable(): boolean {

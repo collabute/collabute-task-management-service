@@ -1,11 +1,4 @@
-import {
-  index,
-  integer,
-  pgTable,
-  text,
-  timestamp,
-  unique,
-} from 'drizzle-orm/pg-core';
+import { index, integer, pgTable, text, timestamp, unique } from 'drizzle-orm/pg-core';
 import { linearSyncStatusEnum } from './enums';
 import { createId } from './utils';
 
@@ -31,9 +24,7 @@ export const linearWorkspaces = pgTable(
     // Who installed the integration
     installerUserId: text('installer_user_id'),
 
-    createdAt: timestamp('created_at', { withTimezone: true })
-      .notNull()
-      .defaultNow(),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp('updated_at', { withTimezone: true })
       .notNull()
       .defaultNow()
@@ -59,9 +50,7 @@ export const linearIdentities = pgTable(
     linearEmail: text('linear_email'),
     linearDisplayName: text('linear_display_name'),
 
-    createdAt: timestamp('created_at', { withTimezone: true })
-      .notNull()
-      .defaultNow(),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp('updated_at', { withTimezone: true })
       .notNull()
       .defaultNow()
@@ -74,10 +63,7 @@ export const linearIdentities = pgTable(
   (table) => [
     index('linear_identities_user_id_idx').on(table.userId),
     index('linear_identities_linear_user_id_idx').on(table.linearUserId),
-    unique('linear_identities_user_workspace_unique').on(
-      table.userId,
-      table.workspaceId,
-    ),
+    unique('linear_identities_user_workspace_unique').on(table.userId, table.workspaceId),
   ],
 );
 
@@ -92,9 +78,7 @@ export const linearTeams = pgTable(
     linearTeamName: text('linear_team_name').notNull(),
     linearTeamKey: text('linear_team_key').notNull(), // e.g., "ENG"
 
-    createdAt: timestamp('created_at', { withTimezone: true })
-      .notNull()
-      .defaultNow(),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp('updated_at', { withTimezone: true })
       .notNull()
       .defaultNow()
@@ -105,10 +89,7 @@ export const linearTeams = pgTable(
   },
   (table) => [
     index('linear_teams_workspace_id_idx').on(table.workspaceId),
-    unique('linear_teams_team_workspace_unique').on(
-      table.linearTeamId,
-      table.workspaceId,
-    ),
+    unique('linear_teams_team_workspace_unique').on(table.linearTeamId, table.workspaceId),
   ],
 );
 
@@ -124,16 +105,12 @@ export const taskLinearIssues = pgTable(
     linearIssueUrl: text('linear_issue_url'),
 
     // Sync status tracking
-    syncStatus: linearSyncStatusEnum('sync_status')
-      .notNull()
-      .default('PENDING'),
+    syncStatus: linearSyncStatusEnum('sync_status').notNull().default('PENDING'),
     syncAttempts: integer('sync_attempts').notNull().default(0),
     lastSyncedAt: timestamp('last_synced_at', { withTimezone: true }),
     syncError: text('sync_error'),
 
-    createdAt: timestamp('created_at', { withTimezone: true })
-      .notNull()
-      .defaultNow(),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp('updated_at', { withTimezone: true })
       .notNull()
       .defaultNow()

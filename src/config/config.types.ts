@@ -26,9 +26,7 @@ const optionalUrlString = () =>
 export const envSchema = z.object({
   // Server
   PORT: z.coerce.number().default(3004),
-  NODE_ENV: z
-    .enum(['development', 'production', 'test'])
-    .default('development'),
+  NODE_ENV: z.enum(['development', 'production', 'test']).default('development'),
 
   // Database
   DATABASE_URL: urlString(),

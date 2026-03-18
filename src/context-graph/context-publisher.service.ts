@@ -49,9 +49,7 @@ export class ContextPublisherService {
 
   constructor(private readonly redis: RedisService) {}
 
-  async publishSuggestionReviewed(
-    data: SuggestionReviewedEventData,
-  ): Promise<void> {
+  async publishSuggestionReviewed(data: SuggestionReviewedEventData): Promise<void> {
     await this.publish({
       type: 'suggestion.reviewed',
       timestamp: new Date().toISOString(),
@@ -59,9 +57,7 @@ export class ContextPublisherService {
     });
   }
 
-  async publishSuggestionGenerated(
-    data: SuggestionGeneratedEventData,
-  ): Promise<void> {
+  async publishSuggestionGenerated(data: SuggestionGeneratedEventData): Promise<void> {
     await this.publish({
       type: 'suggestion.generated',
       timestamp: new Date().toISOString(),
@@ -69,11 +65,7 @@ export class ContextPublisherService {
     });
   }
 
-  private async publish(event: {
-    type: string;
-    timestamp: string;
-    data: unknown;
-  }): Promise<void> {
+  private async publish(event: { type: string; timestamp: string; data: unknown }): Promise<void> {
     if (!this.redis.isAvailable()) {
       this.logger.warn('Redis not available - context event not published');
       return;
@@ -84,10 +76,7 @@ export class ContextPublisherService {
       await this.redis.publish(CONTEXT_GRAPH_CHANNEL, payload);
       this.logger.debug(`Published context event: ${event.type}`);
     } catch (error) {
-      this.logger.error(
-        `Failed to publish context event: ${event.type}`,
-        error,
-      );
+      this.logger.error(`Failed to publish context event: ${event.type}`, error);
     }
   }
 }

@@ -1,12 +1,5 @@
 import { type InferSelectModel } from 'drizzle-orm';
-import {
-  boolean,
-  index,
-  pgTable,
-  text,
-  timestamp,
-  unique,
-} from 'drizzle-orm/pg-core';
+import { boolean, index, pgTable, text, timestamp, unique } from 'drizzle-orm/pg-core';
 import { taskProviderTypeEnum } from './enums';
 import { createId } from './utils';
 
@@ -38,9 +31,7 @@ export const taskProviderConnections = pgTable(
 
     installerUserId: text('installer_user_id'),
 
-    createdAt: timestamp('created_at', { withTimezone: true })
-      .notNull()
-      .defaultNow(),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp('updated_at', { withTimezone: true })
       .notNull()
       .defaultNow()
@@ -53,12 +44,8 @@ export const taskProviderConnections = pgTable(
       table.organizationId,
       table.providerType,
     ),
-    orgIdIdx: index('task_provider_connections_org_id_idx').on(
-      table.organizationId,
-    ),
-    providerTypeIdx: index('task_provider_connections_provider_type_idx').on(
-      table.providerType,
-    ),
+    orgIdIdx: index('task_provider_connections_org_id_idx').on(table.organizationId),
+    providerTypeIdx: index('task_provider_connections_provider_type_idx').on(table.providerType),
   }),
 );
 
@@ -74,9 +61,7 @@ export const providerUserMappings = pgTable(
 
     matchConfidence: text('match_confidence'),
 
-    createdAt: timestamp('created_at', { withTimezone: true })
-      .notNull()
-      .defaultNow(),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp('updated_at', { withTimezone: true })
       .notNull()
       .defaultNow()
@@ -97,7 +82,5 @@ export const providerUserMappings = pgTable(
   }),
 );
 
-export type TaskProviderConnection = InferSelectModel<
-  typeof taskProviderConnections
->;
+export type TaskProviderConnection = InferSelectModel<typeof taskProviderConnections>;
 export type ProviderUserMapping = InferSelectModel<typeof providerUserMappings>;

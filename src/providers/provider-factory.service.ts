@@ -12,14 +12,9 @@ export class TaskProviderFactoryService implements ITaskProviderFactory {
   private readonly logger = new Logger(TaskProviderFactoryService.name);
   private readonly providers = new Map<string, TaskProvider>();
 
-  private readonly supportedProviders: Set<TaskProviderType> = new Set([
-    'LINEAR',
-  ]);
+  private readonly supportedProviders: Set<TaskProviderType> = new Set(['LINEAR']);
 
-  private getCacheKey(
-    organizationId: string,
-    providerType: TaskProviderType,
-  ): string {
+  private getCacheKey(organizationId: string, providerType: TaskProviderType): string {
     return `${organizationId}:${providerType}`;
   }
 
@@ -42,9 +37,7 @@ export class TaskProviderFactoryService implements ITaskProviderFactory {
     const provider = await this.createProvider(providerType, config);
     this.providers.set(cacheKey, provider);
 
-    this.logger.log(
-      `Created ${providerType} provider for org ${config.organizationId}`,
-    );
+    this.logger.log(`Created ${providerType} provider for org ${config.organizationId}`);
 
     return provider;
   }
@@ -56,9 +49,7 @@ export class TaskProviderFactoryService implements ITaskProviderFactory {
   clearCache(organizationId: string, providerType: TaskProviderType): void {
     const cacheKey = this.getCacheKey(organizationId, providerType);
     this.providers.delete(cacheKey);
-    this.logger.log(
-      `Cleared ${providerType} provider cache for org ${organizationId}`,
-    );
+    this.logger.log(`Cleared ${providerType} provider cache for org ${organizationId}`);
   }
 
   private async createProvider(

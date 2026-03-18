@@ -22,10 +22,7 @@ async function setSyncInProgress(
     .where(
       and(
         eq(taskProviderConnections.organizationId, organizationId),
-        eq(
-          taskProviderConnections.providerType,
-          providerType as TaskProviderType,
-        ),
+        eq(taskProviderConnections.providerType, providerType as TaskProviderType),
       ),
     );
 }

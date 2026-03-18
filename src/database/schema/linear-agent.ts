@@ -1,12 +1,4 @@
-import {
-  boolean,
-  index,
-  jsonb,
-  pgEnum,
-  pgTable,
-  text,
-  timestamp,
-} from 'drizzle-orm/pg-core';
+import { boolean, index, jsonb, pgEnum, pgTable, text, timestamp } from 'drizzle-orm/pg-core';
 import { createId } from './utils';
 
 // Agent session status enum
@@ -17,8 +9,7 @@ export const linearAgentSessionStatusEnum = pgEnum('LinearAgentSessionStatus', [
   'AWAITING_INPUT',
 ]);
 
-export type LinearAgentSessionStatus =
-  (typeof linearAgentSessionStatusEnum.enumValues)[number];
+export type LinearAgentSessionStatus = (typeof linearAgentSessionStatusEnum.enumValues)[number];
 
 /**
  * Linear Agent installations per organization.
@@ -55,9 +46,7 @@ export const linearAgentInstallations = pgTable(
     // Who installed the agent
     installerUserId: text('installer_user_id'),
 
-    createdAt: timestamp('created_at', { withTimezone: true })
-      .notNull()
-      .defaultNow(),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp('updated_at', { withTimezone: true })
       .notNull()
       .defaultNow()
@@ -65,12 +54,8 @@ export const linearAgentInstallations = pgTable(
   },
   (table) => [
     index('linear_agent_installations_org_id_idx').on(table.organizationId),
-    index('linear_agent_installations_linear_org_id_idx').on(
-      table.linearOrganizationId,
-    ),
-    index('linear_agent_installations_app_user_id_idx').on(
-      table.linearAppUserId,
-    ),
+    index('linear_agent_installations_linear_org_id_idx').on(table.linearOrganizationId),
+    index('linear_agent_installations_app_user_id_idx').on(table.linearAppUserId),
   ],
 );
 
@@ -104,9 +89,7 @@ export const linearAgentSessions = pgTable(
     errorMessage: text('error_message'),
 
     // Timestamps
-    createdAt: timestamp('created_at', { withTimezone: true })
-      .notNull()
-      .defaultNow(),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp('updated_at', { withTimezone: true })
       .notNull()
       .defaultNow()
@@ -115,18 +98,14 @@ export const linearAgentSessions = pgTable(
   },
   (table) => [
     index('linear_agent_sessions_installation_id_idx').on(table.installationId),
-    index('linear_agent_sessions_linear_session_id_idx').on(
-      table.linearSessionId,
-    ),
+    index('linear_agent_sessions_linear_session_id_idx').on(table.linearSessionId),
     index('linear_agent_sessions_status_idx').on(table.status),
     index('linear_agent_sessions_issue_id_idx').on(table.linearIssueId),
   ],
 );
 
 // TypeScript types for the tables
-export type LinearAgentInstallation =
-  typeof linearAgentInstallations.$inferSelect;
-export type NewLinearAgentInstallation =
-  typeof linearAgentInstallations.$inferInsert;
+export type LinearAgentInstallation = typeof linearAgentInstallations.$inferSelect;
+export type NewLinearAgentInstallation = typeof linearAgentInstallations.$inferInsert;
 export type LinearAgentSession = typeof linearAgentSessions.$inferSelect;
 export type NewLinearAgentSession = typeof linearAgentSessions.$inferInsert;
