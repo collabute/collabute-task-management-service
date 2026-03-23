@@ -3,6 +3,7 @@ import { SuggestionsController } from './suggestions.controller';
 import { SuggestionsService } from './suggestions.service';
 import { SuggestionGeneratorService } from './suggestion-generator.service';
 import { SuggestionExecutorService } from './suggestion-executor.service';
+import { SuggestionModifierService } from './suggestion-modifier.service';
 import { NotificationGeneratorService } from './notification-generator.service';
 import { AssigneeResolverService } from './assignee-resolver.service';
 import { PreferenceLearnerService } from './preference-learner.service';
@@ -20,6 +21,7 @@ import { GatewayMemoryClient, InboxClient } from '../common';
     SuggestionsService,
     SuggestionGeneratorService,
     SuggestionExecutorService,
+    SuggestionModifierService,
     NotificationGeneratorService,
     AssigneeResolverService,
     PreferenceLearnerService,
@@ -31,6 +33,7 @@ import { GatewayMemoryClient, InboxClient } from '../common';
     SuggestionsService,
     SuggestionGeneratorService,
     SuggestionExecutorService,
+    SuggestionModifierService,
     NotificationGeneratorService,
     AssigneeResolverService,
     PreferenceLearnerService,

@@ -10,6 +10,49 @@ export class SuggestionsService {
 
   constructor(private readonly drizzle: DrizzleService) {}
 
+  private mapSuggestion(
+    suggestion: typeof taskSuggestions.$inferSelect,
+  ): SuggestionWithDetails {
+    return {
+      id: suggestion.id,
+      type: suggestion.type,
+      status: suggestion.status,
+      title: suggestion.title,
+      description: suggestion.description,
+      confidence: suggestion.confidence,
+      sourceType: suggestion.sourceType,
+      sourceMeetingId: suggestion.sourceMeetingId,
+      sourceContext: suggestion.sourceContext,
+      suggestedTitle: suggestion.suggestedTitle,
+      suggestedDescription: suggestion.suggestedDescription,
+      suggestedPriority: suggestion.suggestedPriority,
+      suggestedDueDate: suggestion.suggestedDueDate,
+      targetExternalTaskId: suggestion.targetExternalTaskId,
+      proposedChanges: suggestion.proposedChanges,
+      providerType: suggestion.providerType,
+      connectionId: suggestion.connectionId,
+      targetProjectId: suggestion.targetProjectId,
+      expiresAt: suggestion.expiresAt,
+      createdAt: suggestion.createdAt,
+      confidenceFactors: suggestion.confidenceFactors,
+      suggestedAssigneeLinearId: suggestion.suggestedAssigneeLinearId,
+      suggestedAssigneeName: suggestion.suggestedAssigneeName,
+      rawDueDateExpression: suggestion.rawDueDateExpression,
+      lastModifiedAt: suggestion.lastModifiedAt,
+      lastModificationPrompt: suggestion.lastModificationPrompt,
+      revisionCount: suggestion.revisionCount,
+      duplicateOf: suggestion.duplicateOf,
+      duplicateIndicator: suggestion.duplicateIndicator,
+      relatedExternalTaskIds: suggestion.relatedExternalTaskIds,
+      relatedExternalTaskKeys: suggestion.relatedExternalTaskKeys,
+      inferredLabels: suggestion.inferredLabels,
+      triageTier: suggestion.triageTier as SuggestionWithDetails['triageTier'],
+      triageReason: suggestion.triageReason,
+      triageScore: suggestion.triageScore,
+      triagedAt: suggestion.triagedAt,
+    };
+  }
+
   async list(input: ListSuggestionsInput): Promise<SuggestionWithDetails[]> {
     const conditions = [eq(taskSuggestions.organizationId, input.organizationId)];
 
@@ -33,44 +76,7 @@ export class SuggestionsService {
       .limit(input.limit || 50)
       .offset(input.offset || 0);
 
-    return results.map((r) => ({
-      id: r.id,
-      type: r.type,
-      status: r.status,
-      title: r.title,
-      description: r.description,
-      confidence: r.confidence,
-      sourceType: r.sourceType,
-      sourceMeetingId: r.sourceMeetingId,
-      sourceContext: r.sourceContext,
-      suggestedTitle: r.suggestedTitle,
-      suggestedDescription: r.suggestedDescription,
-      suggestedPriority: r.suggestedPriority,
-      suggestedDueDate: r.suggestedDueDate,
-      targetExternalTaskId: r.targetExternalTaskId,
-      proposedChanges: r.proposedChanges,
-      providerType: r.providerType,
-      connectionId: r.connectionId,
-      targetProjectId: r.targetProjectId,
-      expiresAt: r.expiresAt,
-      createdAt: r.createdAt,
-      // Phase 1: Enhanced fields
-      confidenceFactors: r.confidenceFactors,
-      suggestedAssigneeLinearId: r.suggestedAssigneeLinearId,
-      suggestedAssigneeName: r.suggestedAssigneeName,
-      rawDueDateExpression: r.rawDueDateExpression,
-      duplicateOf: r.duplicateOf,
-      duplicateIndicator: r.duplicateIndicator,
-      // Phase 2: Contextual enrichment
-      relatedExternalTaskIds: r.relatedExternalTaskIds,
-      relatedExternalTaskKeys: r.relatedExternalTaskKeys,
-      inferredLabels: r.inferredLabels,
-      // Phase 2: Triage metadata
-      triageTier: r.triageTier as SuggestionWithDetails['triageTier'],
-      triageReason: r.triageReason,
-      triageScore: r.triageScore,
-      triagedAt: r.triagedAt,
-    }));
+    return results.map((r) => this.mapSuggestion(r));
   }
 
   async getById(id: string): Promise<SuggestionWithDetails | null> {
@@ -82,44 +88,7 @@ export class SuggestionsService {
 
     if (!suggestion) return null;
 
-    return {
-      id: suggestion.id,
-      type: suggestion.type,
-      status: suggestion.status,
-      title: suggestion.title,
-      description: suggestion.description,
-      confidence: suggestion.confidence,
-      sourceType: suggestion.sourceType,
-      sourceMeetingId: suggestion.sourceMeetingId,
-      sourceContext: suggestion.sourceContext,
-      suggestedTitle: suggestion.suggestedTitle,
-      suggestedDescription: suggestion.suggestedDescription,
-      suggestedPriority: suggestion.suggestedPriority,
-      suggestedDueDate: suggestion.suggestedDueDate,
-      targetExternalTaskId: suggestion.targetExternalTaskId,
-      proposedChanges: suggestion.proposedChanges,
-      providerType: suggestion.providerType,
-      connectionId: suggestion.connectionId,
-      targetProjectId: suggestion.targetProjectId,
-      expiresAt: suggestion.expiresAt,
-      createdAt: suggestion.createdAt,
-      // Phase 1: Enhanced fields
-      confidenceFactors: suggestion.confidenceFactors,
-      suggestedAssigneeLinearId: suggestion.suggestedAssigneeLinearId,
-      suggestedAssigneeName: suggestion.suggestedAssigneeName,
-      rawDueDateExpression: suggestion.rawDueDateExpression,
-      duplicateOf: suggestion.duplicateOf,
-      duplicateIndicator: suggestion.duplicateIndicator,
-      // Phase 2: Contextual enrichment
-      relatedExternalTaskIds: suggestion.relatedExternalTaskIds,
-      relatedExternalTaskKeys: suggestion.relatedExternalTaskKeys,
-      inferredLabels: suggestion.inferredLabels,
-      // Phase 2: Triage metadata
-      triageTier: suggestion.triageTier as SuggestionWithDetails['triageTier'],
-      triageReason: suggestion.triageReason,
-      triageScore: suggestion.triageScore,
-      triagedAt: suggestion.triagedAt,
-    };
+    return this.mapSuggestion(suggestion);
   }
 
   async getPendingCount(organizationId: string, userId?: string): Promise<number> {

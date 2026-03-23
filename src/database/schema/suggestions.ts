@@ -1,5 +1,5 @@
 import { relations } from 'drizzle-orm';
-import { boolean, index, jsonb, pgTable, real, text, timestamp } from 'drizzle-orm/pg-core';
+import { boolean, index, integer, jsonb, pgTable, real, text, timestamp } from 'drizzle-orm/pg-core';
 import { init } from '@paralleldrive/cuid2';
 import {
   taskProviderTypeEnum,
@@ -87,6 +87,11 @@ export const taskSuggestions = pgTable(
 
     // Due date extraction (Phase 1)
     rawDueDateExpression: text('raw_due_date_expression'),
+
+    // Latest AI-assisted revision metadata
+    lastModifiedAt: timestamp('last_modified_at', { withTimezone: true }),
+    lastModificationPrompt: text('last_modification_prompt'),
+    revisionCount: integer('revision_count').notNull().default(0),
 
     // Deduplication (Phase 1)
     duplicateOf: text('duplicate_of'), // External task ID if duplicate
@@ -195,7 +200,7 @@ export const suggestionAuditLog = pgTable(
 
     suggestionId: text('suggestion_id').notNull(),
 
-    action: text('action').notNull(), // 'created', 'approved', 'rejected', 'executed', 'expired'
+    action: text('action').notNull(), // 'created', 'modified', 'approved', 'rejected', 'executed', 'expired'
 
     actorUserId: text('actor_user_id'), // null for system actions
     actorType: text('actor_type').notNull(), // 'user', 'system', 'ai'
