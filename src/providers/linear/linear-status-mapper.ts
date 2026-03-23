@@ -1,7 +1,4 @@
-import {
-  NormalizedTaskStatus,
-  NormalizedTaskPriority,
-} from '../types/normalized-task.types';
+import { NormalizedTaskStatus, NormalizedTaskPriority } from '../types/normalized-task.types';
 
 // Linear status names mapped to normalized statuses
 const STATUS_FROM_LINEAR: Record<string, NormalizedTaskStatus> = {
@@ -56,9 +53,7 @@ const PRIORITY_TO_LINEAR: Record<NormalizedTaskPriority, number> = {
   LOW: 4,
 };
 
-export function mapStatusFromLinear(
-  linearStatus: string,
-): NormalizedTaskStatus {
+export function mapStatusFromLinear(linearStatus: string): NormalizedTaskStatus {
   const normalized = linearStatus.toLowerCase().trim();
   return STATUS_FROM_LINEAR[normalized] ?? 'TODO';
 }
@@ -83,9 +78,7 @@ export function mapStatusToLinear(status: NormalizedTaskStatus): string {
   }
 }
 
-export function mapPriorityFromLinear(
-  linearPriority: number,
-): NormalizedTaskPriority {
+export function mapPriorityFromLinear(linearPriority: number): NormalizedTaskPriority {
   return PRIORITY_FROM_LINEAR[linearPriority] ?? 'NONE';
 }
 

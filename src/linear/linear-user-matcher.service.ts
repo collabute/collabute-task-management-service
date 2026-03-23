@@ -1,12 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { and, eq } from 'drizzle-orm';
-import {
-  DrizzleService,
-  linearIdentities,
-  linearWorkspaces,
-  users,
-  members,
-} from '../database';
+import { DrizzleService, linearIdentities, linearWorkspaces, users, members } from '../database';
 import { LinearApiService } from './linear-api.service';
 import type { LinearUserMatchResult } from './linear.types';
 
@@ -30,10 +24,7 @@ export class LinearUserMatcherService {
       .limit(1);
     if (!workspace) throw new Error('No Linear workspace connected');
 
-    const linearUsers = await this.linearApi.listTeamMembers(
-      organizationId,
-      teamId,
-    );
+    const linearUsers = await this.linearApi.listTeamMembers(organizationId, teamId);
     const platformUsers = await this.drizzle.db
       .select({ id: users.id, email: users.email, name: users.name })
       .from(users)
@@ -44,8 +35,7 @@ export class LinearUserMatcherService {
 
     for (const linearUser of linearUsers) {
       if (!linearUser.active) continue;
-      const linearDisplayName =
-        linearUser.displayName ?? linearUser.name ?? 'Unknown User';
+      const linearDisplayName = linearUser.displayName ?? linearUser.name ?? 'Unknown User';
       const linearEmail = linearUser.email ?? null;
 
       let platformUserId: string | null = null;
@@ -62,10 +52,7 @@ export class LinearUserMatcherService {
       }
 
       if (!platformUserId) {
-        const nameMatch = this.fuzzyMatchByName(
-          linearDisplayName,
-          platformUsers,
-        );
+        const nameMatch = this.fuzzyMatchByName(linearDisplayName, platformUsers);
         if (nameMatch) {
           platformUserId = nameMatch.userId;
           confidence = nameMatch.confidence;
@@ -130,10 +117,7 @@ export class LinearUserMatcherService {
         workspaceOrgId: linearWorkspaces.organizationId,
       })
       .from(linearIdentities)
-      .innerJoin(
-        linearWorkspaces,
-        eq(linearIdentities.workspaceId, linearWorkspaces.id),
-      )
+      .innerJoin(linearWorkspaces, eq(linearIdentities.workspaceId, linearWorkspaces.id))
       .where(eq(linearIdentities.userId, platformUserId))
       .limit(1);
     if (!result || result.workspaceOrgId !== organizationId) return null;
@@ -191,10 +175,7 @@ export class LinearUserMatcherService {
       let matches = 0;
       for (const w of words1) if (words2.includes(w)) matches++;
       const similarity = matches / Math.max(words1.length, words2.length);
-      if (
-        similarity > 0.7 &&
-        (!bestMatch || similarity > bestMatch.confidence)
-      ) {
+      if (similarity > 0.7 && (!bestMatch || similarity > bestMatch.confidence)) {
         bestMatch = { userId: user.id, confidence: similarity };
       }
     }

@@ -25,15 +25,11 @@ export class InternalServiceGuard implements CanActivate {
     const request = context.switchToHttp().getRequest<Request>();
 
     // Get service key from header
-    const providedKey = request.headers['x-internal-service-key'] as
-      | string
-      | undefined;
+    const providedKey = request.headers['x-internal-service-key'] as string | undefined;
 
     // If no service key configured, allow (dev mode)
     if (!this.serviceKey) {
-      this.logger.warn(
-        'INTERNAL_SERVICE_KEY not configured - allowing request (dev mode)',
-      );
+      this.logger.warn('INTERNAL_SERVICE_KEY not configured - allowing request (dev mode)');
       return true;
     }
 
@@ -44,9 +40,7 @@ export class InternalServiceGuard implements CanActivate {
     }
 
     // Get organization ID from header (required for data access)
-    const organizationId = request.headers['x-organization-id'] as
-      | string
-      | undefined;
+    const organizationId = request.headers['x-organization-id'] as string | undefined;
 
     if (!organizationId) {
       throw new UnauthorizedException('Missing organization identification');

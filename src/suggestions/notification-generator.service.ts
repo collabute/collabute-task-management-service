@@ -1,11 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { generateText, Output } from 'ai';
 import { z } from 'zod';
-import {
-  VercelAiService,
-  PosthogAnalyticsService,
-  type LlmAnalyticsContext,
-} from '../ai';
+import { VercelAiService, PosthogAnalyticsService, type LlmAnalyticsContext } from '../ai';
 import type { SuggestionWithDetails } from './suggestion.types';
 
 const DEFAULT_MODEL = 'anthropic/claude-haiku-4.5';
@@ -71,10 +67,7 @@ export class NotificationGeneratorService {
       );
       return content;
     } catch (error) {
-      this.logger.warn(
-        'Failed to generate AI notification, using fallback',
-        error,
-      );
+      this.logger.warn('Failed to generate AI notification, using fallback', error);
       return this.fallbackSuggestionNotification(input);
     }
   }
@@ -96,10 +89,7 @@ export class NotificationGeneratorService {
       );
       return content;
     } catch (error) {
-      this.logger.warn(
-        'Failed to generate AI notification, using fallback',
-        error,
-      );
+      this.logger.warn('Failed to generate AI notification, using fallback', error);
       return this.fallbackMeetingCompletedNotification(input);
     }
   }
@@ -121,18 +111,12 @@ export class NotificationGeneratorService {
       );
       return content;
     } catch (error) {
-      this.logger.warn(
-        'Failed to generate AI notification, using fallback',
-        error,
-      );
+      this.logger.warn('Failed to generate AI notification, using fallback', error);
       return this.fallbackTaskUpdateNotification(input);
     }
   }
 
-  private async callAI(
-    prompt: string,
-    context: string,
-  ): Promise<NotificationContent> {
+  private async callAI(prompt: string, context: string): Promise<NotificationContent> {
     const trace = this.analytics.createTrace({
       name: 'notification-generation',
       input: { context, promptLength: prompt.length },
@@ -222,9 +206,7 @@ Sample tasks: ${taskTitles}
 Write a notification that tells the user about these suggestions specifically.`;
   }
 
-  private buildMeetingCompletedPrompt(
-    input: GenerateMeetingCompletedInput,
-  ): string {
+  private buildMeetingCompletedPrompt(input: GenerateMeetingCompletedInput): string {
     return `Generate a notification for a completed meeting processing.
 
 Meeting: "${input.meetingTitle}"
@@ -252,12 +234,9 @@ Write a brief notification about this task action.`;
   }
 
   // Fallback methods when AI is unavailable
-  private fallbackSuggestionNotification(
-    input: GenerateNotificationInput,
-  ): NotificationContent {
+  private fallbackSuggestionNotification(input: GenerateNotificationInput): NotificationContent {
     const count = input.suggestions.length;
-    const firstTask =
-      input.suggestions[0]?.suggestedTitle || input.suggestions[0]?.title;
+    const firstTask = input.suggestions[0]?.suggestedTitle || input.suggestions[0]?.title;
 
     return {
       title: `${count} task${count > 1 ? 's' : ''} from ${this.truncate(input.meetingTitle, 25)}`,
@@ -280,9 +259,7 @@ Write a brief notification about this task action.`;
     };
   }
 
-  private fallbackTaskUpdateNotification(
-    input: GenerateTaskUpdateInput,
-  ): NotificationContent {
+  private fallbackTaskUpdateNotification(input: GenerateTaskUpdateInput): NotificationContent {
     const actionTitles: Record<string, string> = {
       created: 'Task created',
       updated: 'Task updated',

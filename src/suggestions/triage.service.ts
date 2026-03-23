@@ -55,8 +55,7 @@ export class TriageService {
     private readonly gatewayMemory: GatewayMemoryClient,
   ) {
     this.gatewayUrl = this.configService.get<string>('API_GATEWAY_URL') ?? '';
-    this.serviceKey =
-      this.configService.get<string>('INTERNAL_SERVICE_KEY') ?? '';
+    this.serviceKey = this.configService.get<string>('INTERNAL_SERVICE_KEY') ?? '';
   }
 
   /**
@@ -195,8 +194,7 @@ Return a JSON array of objects with: suggestionId, tier, reason (1 sentence), sc
       if (s.suggestedDueDate)
         prompt += `- Due: ${s.suggestedDueDate.toISOString().split('T')[0]}\n`;
       if (s.duplicateOf) prompt += `- ⚠️ Duplicate of: ${s.duplicateOf}\n`;
-      if (s.suggestedAssigneeName)
-        prompt += `- Assignee: ${s.suggestedAssigneeName}\n`;
+      if (s.suggestedAssigneeName) prompt += `- Assignee: ${s.suggestedAssigneeName}\n`;
 
       const factors = s.confidenceFactors as Record<string, number> | null;
       if (factors) {
@@ -233,9 +231,7 @@ Return a JSON array of objects with: suggestionId, tier, reason (1 sentence), sc
    * Rule-based fallback when AI is unavailable.
    * Uses confidence, priority, and duplicate status.
    */
-  private ruleBasedTriage(
-    suggestions: (typeof taskSuggestions.$inferSelect)[],
-  ): TriageResult[] {
+  private ruleBasedTriage(suggestions: (typeof taskSuggestions.$inferSelect)[]): TriageResult[] {
     return suggestions.map((s) => {
       // Skip duplicates
       if (s.duplicateOf) {
@@ -249,8 +245,7 @@ Return a JSON array of objects with: suggestionId, tier, reason (1 sentence), sc
 
       // High confidence + explicit assignment or urgent priority
       const isHighConfidence = s.confidence >= 0.8;
-      const isUrgent =
-        s.suggestedPriority === 'URGENT' || s.suggestedPriority === 'HIGH';
+      const isUrgent = s.suggestedPriority === 'URGENT' || s.suggestedPriority === 'HIGH';
       const hasDueDate = !!s.suggestedDueDate;
       const hasAssignee = !!s.suggestedAssigneeName;
 
@@ -267,9 +262,7 @@ Return a JSON array of objects with: suggestionId, tier, reason (1 sentence), sc
         return {
           suggestionId: s.id,
           tier: 'should-do' as TriageTier,
-          reason: isHighConfidence
-            ? 'High confidence action item'
-            : 'Elevated priority',
+          reason: isHighConfidence ? 'High confidence action item' : 'Elevated priority',
           score: 0.65,
         };
       }
@@ -307,9 +300,7 @@ Return a JSON array of objects with: suggestionId, tier, reason (1 sentence), sc
     );
   }
 
-  private async fetchSprintContext(
-    organizationId: string,
-  ): Promise<SprintContext | null> {
+  private async fetchSprintContext(organizationId: string): Promise<SprintContext | null> {
     try {
       const sprint = await this.linearApi.getActiveSprint(organizationId);
       if (!sprint) return null;
@@ -334,22 +325,17 @@ Return a JSON array of objects with: suggestionId, tier, reason (1 sentence), sc
     }
   }
 
-  private async fetchDecisionContext(
-    organizationId: string,
-  ): Promise<DecisionContext[]> {
+  private async fetchDecisionContext(organizationId: string): Promise<DecisionContext[]> {
     if (!this.gatewayUrl || !this.serviceKey) return [];
 
     try {
-      const response = await fetch(
-        `${this.gatewayUrl}/api/insights/decisions?status=orphaned`,
-        {
-          headers: {
-            'x-internal-key': this.serviceKey,
-            'x-organization-id': organizationId,
-          },
-          signal: AbortSignal.timeout(5000),
+      const response = await fetch(`${this.gatewayUrl}/api/insights/decisions?status=orphaned`, {
+        headers: {
+          'x-internal-key': this.serviceKey,
+          'x-organization-id': organizationId,
         },
-      );
+        signal: AbortSignal.timeout(5000),
+      });
 
       if (!response.ok) return [];
 

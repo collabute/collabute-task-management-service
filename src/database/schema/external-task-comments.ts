@@ -22,13 +22,9 @@ export const externalTaskComments = pgTable(
     externalUpdatedAt: timestamp('external_updated_at', { withTimezone: true }),
 
     // Sync tracking
-    lastSyncedAt: timestamp('last_synced_at', { withTimezone: true })
-      .notNull()
-      .defaultNow(),
+    lastSyncedAt: timestamp('last_synced_at', { withTimezone: true }).notNull().defaultNow(),
 
-    createdAt: timestamp('created_at', { withTimezone: true })
-      .notNull()
-      .defaultNow(),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp('updated_at', { withTimezone: true })
       .notNull()
       .defaultNow()
@@ -38,12 +34,8 @@ export const externalTaskComments = pgTable(
     userId: text('user_id'),
   },
   (table) => ({
-    externalTaskIdx: index('external_task_comments_task_idx').on(
-      table.externalTaskId,
-    ),
-    externalIdIdx: index('external_task_comments_external_id_idx').on(
-      table.externalId,
-    ),
+    externalTaskIdx: index('external_task_comments_task_idx').on(table.externalTaskId),
+    externalIdIdx: index('external_task_comments_external_id_idx').on(table.externalId),
     userIdx: index('external_task_comments_user_idx').on(table.userId),
   }),
 );

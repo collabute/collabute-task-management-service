@@ -50,11 +50,7 @@ export type UserNotificationType =
   | 'TRANSCRIPT_READY'
   | 'SYNC_COMPLETED';
 
-export type NotificationSourceType =
-  | 'MEETING'
-  | 'SUGGESTION'
-  | 'EXTERNAL_TASK'
-  | 'SYSTEM';
+export type NotificationSourceType = 'MEETING' | 'SUGGESTION' | 'EXTERNAL_TASK' | 'SYSTEM';
 
 export interface UserNotificationRequestedEventData {
   userId: string;
@@ -98,8 +94,7 @@ export const INNGEST_EVENTS = {
   EXTERNAL_WEBHOOK_RECEIVED: 'task-management/external-webhook.received',
   EXTERNAL_TASK_SYNC_REQUESTED: 'task-management/external-task-sync.requested',
   EXTERNAL_TASK_SYNC_DEBOUNCED: 'task-management/external-task-sync.debounced',
-  SUGGESTION_GENERATION_REQUESTED:
-    'task-management/suggestion-generation.requested',
+  SUGGESTION_GENERATION_REQUESTED: 'task-management/suggestion-generation.requested',
   // Cross-service event (emitted by meeting-service)
   MEETING_PROCESSING_COMPLETED: 'meeting/processing.completed',
   // User notification events
@@ -108,5 +103,4 @@ export const INNGEST_EVENTS = {
   TASK_APPROVED: 'task-management/task.approved',
 } as const;
 
-export type InngestEventName =
-  (typeof INNGEST_EVENTS)[keyof typeof INNGEST_EVENTS];
+export type InngestEventName = (typeof INNGEST_EVENTS)[keyof typeof INNGEST_EVENTS];

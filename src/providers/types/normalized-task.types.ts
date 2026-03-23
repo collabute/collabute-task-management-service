@@ -11,12 +11,7 @@ export type NormalizedTaskStatus =
   | 'DONE'
   | 'CANCELLED';
 
-export type NormalizedTaskPriority =
-  | 'NONE'
-  | 'LOW'
-  | 'MEDIUM'
-  | 'HIGH'
-  | 'URGENT';
+export type NormalizedTaskPriority = 'NONE' | 'LOW' | 'MEDIUM' | 'HIGH' | 'URGENT';
 
 export interface NormalizedTask {
   id: string; // Internal cache ID

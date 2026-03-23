@@ -29,19 +29,15 @@ class PosthogSpanHandle {
   end(payload?: EndPayload): void {
     const durationMs = Date.now() - this.startedAt;
     const failed = Boolean(payload?.statusMessage);
-    this.analytics.captureEvent(
-      failed ? 'ai_span_failed' : 'ai_span_completed',
-      this.identifiers,
-      {
-        spanName: this.name,
-        spanKind: this.kind,
-        durationMs,
-        input: this.input,
-        output: payload?.output,
-        statusMessage: payload?.statusMessage,
-        ...payload?.metadata,
-      },
-    );
+    this.analytics.captureEvent(failed ? 'ai_span_failed' : 'ai_span_completed', this.identifiers, {
+      spanName: this.name,
+      spanKind: this.kind,
+      durationMs,
+      input: this.input,
+      output: payload?.output,
+      statusMessage: payload?.statusMessage,
+      ...payload?.metadata,
+    });
   }
 }
 
@@ -118,10 +114,7 @@ export class PosthogAnalyticsService implements OnModuleDestroy {
 
   constructor(private readonly configService: ConfigService) {
     const apiKey = this.configService.get<string>('POSTHOG_PROJECT_API_KEY', '');
-    const host = this.configService.get<string>(
-      'POSTHOG_HOST',
-      'https://us.i.posthog.com',
-    );
+    const host = this.configService.get<string>('POSTHOG_HOST', 'https://us.i.posthog.com');
     if (!apiKey) {
       this.client = null;
       this.logger.warn('POSTHOG_PROJECT_API_KEY not configured - custom analytics disabled');

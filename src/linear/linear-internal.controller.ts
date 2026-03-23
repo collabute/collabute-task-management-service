@@ -160,11 +160,7 @@ export class LinearInternalController {
     try {
       // If there's a comment to add, do that first
       if (validated.data.addComment) {
-        await this.apiService.addComment(
-          organizationId,
-          issueId,
-          validated.data.addComment,
-        );
+        await this.apiService.addComment(organizationId, issueId, validated.data.addComment);
       }
 
       // Update issue fields if any provided
@@ -225,10 +221,7 @@ export class LinearInternalController {
     }
 
     try {
-      const context = await this.apiService.getIssueWithContext(
-        organizationId,
-        issueId,
-      );
+      const context = await this.apiService.getIssueWithContext(organizationId, issueId);
 
       if (!context) {
         return { success: false, error: 'Issue not found' };

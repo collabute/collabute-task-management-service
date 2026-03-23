@@ -47,22 +47,23 @@ export class LinearApiService {
       .from(linearWorkspaces)
       .where(eq(linearWorkspaces.organizationId, organizationId))
       .limit(1);
-    if (!workspace)
-      throw new BadRequestException('No Linear workspace connected');
+    if (!workspace) {
+      throw new BadRequestException({
+        code: 'LINEAR_NOT_CONNECTED',
+        message: 'No Linear workspace connected',
+      });
+    }
     if (!this.isTokenValid(workspace.tokenExpiresAt)) {
       this.logger.warn(`Linear token expired for org ${organizationId}`);
-      throw new BadRequestException(
-        'Linear access token expired. Please reconnect your Linear workspace.',
-      );
+      throw new BadRequestException({
+        code: 'LINEAR_RECONNECT_REQUIRED',
+        message: 'Linear access token expired. Please reconnect your Linear workspace.',
+      });
     }
 
     // Return cached client only if it matches the current workspace (handles reconnect)
     const cached = this.clients.get(organizationId);
-    if (
-      cached &&
-      cached.workspaceId === workspace.id &&
-      this.isTokenValid(cached.tokenExpiresAt)
-    ) {
+    if (cached && cached.workspaceId === workspace.id && this.isTokenValid(cached.tokenExpiresAt)) {
       return cached;
     }
 
@@ -99,11 +100,15 @@ export class LinearApiService {
     if (!response.ok) {
       if (response.status === 401) {
         this.clearCache(organizationId);
-        throw new BadRequestException(
-          'Linear access token is invalid. Please reconnect your Linear workspace.',
-        );
+        throw new BadRequestException({
+          code: 'LINEAR_RECONNECT_REQUIRED',
+          message: 'Linear access token is invalid. Please reconnect your Linear workspace.',
+        });
       }
-      throw new BadRequestException('Linear API request failed');
+      throw new BadRequestException({
+        code: 'LINEAR_API_REQUEST_FAILED',
+        message: 'Linear API request failed',
+      });
     }
 
     const rawData: unknown = await response.json();
@@ -118,17 +123,23 @@ export class LinearApiService {
       );
       if (isAuthError) {
         this.clearCache(organizationId);
-        throw new BadRequestException(
-          'Linear access token is invalid. Please reconnect your Linear workspace.',
-        );
+        throw new BadRequestException({
+          code: 'LINEAR_RECONNECT_REQUIRED',
+          message: 'Linear access token is invalid. Please reconnect your Linear workspace.',
+        });
       }
-      throw new BadRequestException(
-        `Linear API error: ${data.errors.map((e) => e.message).join(', ')}`,
-      );
+      throw new BadRequestException({
+        code: 'LINEAR_API_REQUEST_FAILED',
+        message: `Linear API error: ${data.errors.map((e) => e.message).join(', ')}`,
+      });
     }
 
-    if (!data.data)
-      throw new BadRequestException('No data returned from Linear API');
+    if (!data.data) {
+      throw new BadRequestException({
+        code: 'LINEAR_API_REQUEST_FAILED',
+        message: 'No data returned from Linear API',
+      });
+    }
     return data.data;
   }
 
@@ -171,16 +182,11 @@ export class LinearApiService {
         });
       }
     }
-    this.logger.log(
-      `Synced ${teams.length} Linear teams for org ${organizationId}`,
-    );
+    this.logger.log(`Synced ${teams.length} Linear teams for org ${organizationId}`);
     return teams;
   }
 
-  async listTeamMembers(
-    organizationId: string,
-    teamId: string,
-  ): Promise<LinearUser[]> {
+  async listTeamMembers(organizationId: string, teamId: string): Promise<LinearUser[]> {
     const data = await this.executeQuery<TeamMembersQueryResponse>(
       organizationId,
       `query($teamId: String!) { team(id: $teamId) { members { nodes { id name email displayName avatarUrl active } } } }`,
@@ -314,10 +320,7 @@ export class LinearApiService {
     }
   }
 
-  async getIssue(
-    organizationId: string,
-    issueId: string,
-  ): Promise<LinearIssue | null> {
+  async getIssue(organizationId: string, issueId: string): Promise<LinearIssue | null> {
     try {
       const data = await this.executeQuery<{ issue: LinearIssue }>(
         organizationId,
@@ -346,11 +349,9 @@ export class LinearApiService {
     // First get the parent issue to find its team
     const parentData = await this.executeQuery<{
       issue: { id: string; team: { id: string } };
-    }>(
-      organizationId,
-      `query($id: String!) { issue(id: $id) { id team { id } } }`,
-      { id: parentIssueId },
-    );
+    }>(organizationId, `query($id: String!) { issue(id: $id) { id team { id } } }`, {
+      id: parentIssueId,
+    });
 
     const teamId = parentData.issue.team.id;
 
@@ -462,9 +463,7 @@ export class LinearApiService {
    * Get workspace connection status.
    * Moved from LinearOAuthService since OAuth is now in gateway.
    */
-  async getWorkspaceStatus(
-    organizationId: string,
-  ): Promise<LinearWorkspaceStatus> {
+  async getWorkspaceStatus(organizationId: string): Promise<LinearWorkspaceStatus> {
     const [workspace] = await this.drizzle.db
       .select()
       .from(linearWorkspaces)
@@ -488,11 +487,7 @@ export class LinearApiService {
    * Set the default team for Linear integration.
    * Moved from LinearOAuthService since OAuth is now in gateway.
    */
-  async setDefaultTeam(
-    organizationId: string,
-    teamId: string,
-    teamName: string,
-  ): Promise<void> {
+  async setDefaultTeam(organizationId: string, teamId: string, teamName: string): Promise<void> {
     const [workspace] = await this.drizzle.db
       .select()
       .from(linearWorkspaces)
@@ -519,8 +514,6 @@ export class LinearApiService {
         ),
       );
 
-    this.logger.log(
-      `Set default Linear team to ${teamName} for org ${organizationId}`,
-    );
+    this.logger.log(`Set default Linear team to ${teamName} for org ${organizationId}`);
   }
 }

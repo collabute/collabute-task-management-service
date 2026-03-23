@@ -21,15 +21,7 @@ interface ResolvedDate {
   confidence: number; // 0-1, how confident we are in the resolution
 }
 
-const DAY_NAMES = [
-  'sunday',
-  'monday',
-  'tuesday',
-  'wednesday',
-  'thursday',
-  'friday',
-  'saturday',
-];
+const DAY_NAMES = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'];
 
 /**
  * Resolve a natural language date expression to an actual date
@@ -48,11 +40,7 @@ export function resolveDate(
   const ref = new Date(referenceDate);
 
   // Today
-  if (
-    normalized === 'today' ||
-    normalized === 'eod' ||
-    normalized === 'end of day'
-  ) {
+  if (normalized === 'today' || normalized === 'eod' || normalized === 'end of day') {
     return {
       date: setTime(ref, defaultHour),
       expression,
@@ -81,11 +69,7 @@ export function resolveDate(
   }
 
   // End of week (Friday)
-  if (
-    normalized === 'end of week' ||
-    normalized === 'eow' ||
-    normalized === 'this week'
-  ) {
+  if (normalized === 'end of week' || normalized === 'eow' || normalized === 'this week') {
     const friday = getNextDayOfWeek(ref, 5, false); // 5 = Friday
     return {
       date: setTime(friday, defaultHour),
@@ -172,11 +156,7 @@ export function resolveDate(
   }
 
   // ASAP / urgent - today
-  if (
-    normalized === 'asap' ||
-    normalized === 'urgent' ||
-    normalized === 'immediately'
-  ) {
+  if (normalized === 'asap' || normalized === 'urgent' || normalized === 'immediately') {
     return {
       date: setTime(ref, defaultHour),
       expression,
@@ -235,11 +215,7 @@ function setTime(date: Date, hour: number): Date {
   return result;
 }
 
-function getNextDayOfWeek(
-  date: Date,
-  targetDay: number,
-  excludeToday: boolean,
-): Date {
+function getNextDayOfWeek(date: Date, targetDay: number, excludeToday: boolean): Date {
   const result = new Date(date);
   const currentDay = result.getDay();
   let daysUntilTarget = targetDay - currentDay;

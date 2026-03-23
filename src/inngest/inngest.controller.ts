@@ -1,11 +1,4 @@
-import {
-  Controller,
-  All,
-  Req,
-  Res,
-  Logger,
-  OnModuleInit,
-} from '@nestjs/common';
+import { Controller, All, Req, Res, Logger, OnModuleInit } from '@nestjs/common';
 import { serve } from 'inngest/express';
 import type { Request, Response } from 'express';
 import { Public } from '../common';
@@ -35,17 +28,12 @@ export class InngestController implements OnModuleInit {
       functions,
     });
 
-    this.logger.log(
-      `Inngest serve endpoint initialized with ${functions.length} function(s)`,
-    );
+    this.logger.log(`Inngest serve endpoint initialized with ${functions.length} function(s)`);
   }
 
   @Public()
   @All()
-  async handleInngest(
-    @Req() req: Request,
-    @Res() res: Response,
-  ): Promise<void> {
+  async handleInngest(@Req() req: Request, @Res() res: Response): Promise<void> {
     this.logger.debug(`Inngest ${req.method} request received`);
     await this.handler(req, res);
   }

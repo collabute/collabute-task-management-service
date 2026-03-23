@@ -1,10 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { eq, and, gte, desc } from 'drizzle-orm';
 import { DrizzleService } from '../database/drizzle.service';
-import {
-  suggestionFeedback,
-  type NormalizedTaskPriority,
-} from '../database/schema';
+import { suggestionFeedback, type NormalizedTaskPriority } from '../database/schema';
 import type { LearnedPreferences } from './suggestion.types';
 
 const MIN_FEEDBACK_COUNT = 5; // Minimum samples needed for learning
@@ -19,10 +16,7 @@ export class PreferenceLearnerService {
   /**
    * Analyze user feedback patterns and return learned preferences
    */
-  async getLearnedPreferences(
-    userId: string,
-    organizationId: string,
-  ): Promise<LearnedPreferences> {
+  async getLearnedPreferences(userId: string, organizationId: string): Promise<LearnedPreferences> {
     const cutoffDate = new Date();
     cutoffDate.setDate(cutoffDate.getDate() - FEEDBACK_WINDOW_DAYS);
 
@@ -58,9 +52,7 @@ export class PreferenceLearnerService {
   /**
    * Get organization-wide learned preferences
    */
-  async getOrganizationPreferences(
-    organizationId: string,
-  ): Promise<LearnedPreferences> {
+  async getOrganizationPreferences(organizationId: string): Promise<LearnedPreferences> {
     const cutoffDate = new Date();
     cutoffDate.setDate(cutoffDate.getDate() - FEEDBACK_WINDOW_DAYS);
 
@@ -116,11 +108,7 @@ export class PreferenceLearnerService {
     const approved = feedback.filter((f) => f.action === 'approved');
     const rejected = feedback.filter((f) => f.action === 'rejected');
     const modified = approved.filter(
-      (f) =>
-        f.titleModified ||
-        f.priorityModified ||
-        f.dueDateModified ||
-        f.assigneeModified,
+      (f) => f.titleModified || f.priorityModified || f.dueDateModified || f.assigneeModified,
     );
 
     // Count modifications by field
@@ -131,15 +119,12 @@ export class PreferenceLearnerService {
       assignee: approved.filter((f) => f.assigneeModified).length,
     };
 
-    const mostModifiedField = Object.entries(modCounts).sort(
-      ([, a], [, b]) => b - a,
-    )[0];
+    const mostModifiedField = Object.entries(modCounts).sort(([, a], [, b]) => b - a)[0];
 
     return {
       totalApproved: approved.length,
       totalRejected: rejected.length,
-      modificationRate:
-        approved.length > 0 ? modified.length / approved.length : 0,
+      modificationRate: approved.length > 0 ? modified.length / approved.length : 0,
       mostModifiedField: mostModifiedField[1] > 0 ? mostModifiedField[0] : null,
     };
   }
@@ -191,9 +176,7 @@ export class PreferenceLearnerService {
   private analyzeTitlePatterns(
     feedback: (typeof suggestionFeedback.$inferSelect)[],
   ): LearnedPreferences['titlePatterns'] {
-    const titleModified = feedback.filter(
-      (f) => f.titleModified && f.finalTitle,
-    );
+    const titleModified = feedback.filter((f) => f.titleModified && f.finalTitle);
 
     if (titleModified.length < 3) {
       return undefined;
@@ -237,9 +220,7 @@ export class PreferenceLearnerService {
   private analyzeDueDatePatterns(
     feedback: (typeof suggestionFeedback.$inferSelect)[],
   ): LearnedPreferences['dueDatePatterns'] {
-    const dueDateModified = feedback.filter(
-      (f) => f.dueDateModified && f.finalDueDate,
-    );
+    const dueDateModified = feedback.filter((f) => f.dueDateModified && f.finalDueDate);
 
     if (dueDateModified.length < 3) {
       return undefined;
@@ -278,9 +259,7 @@ export class PreferenceLearnerService {
     feedback: (typeof suggestionFeedback.$inferSelect)[],
     currentUserId: string,
   ): LearnedPreferences['assigneePatterns'] {
-    const assigneeModified = feedback.filter(
-      (f) => f.assigneeModified && f.finalAssigneeId,
-    );
+    const assigneeModified = feedback.filter((f) => f.assigneeModified && f.finalAssigneeId);
 
     if (assigneeModified.length < 3) {
       return undefined;

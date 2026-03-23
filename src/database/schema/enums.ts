@@ -1,11 +1,7 @@
 import { pgEnum } from 'drizzle-orm/pg-core';
 
 // Linear sync status enum (owned by this service)
-export const linearSyncStatusEnum = pgEnum('LinearSyncStatus', [
-  'PENDING',
-  'SYNCED',
-  'FAILED',
-]);
+export const linearSyncStatusEnum = pgEnum('LinearSyncStatus', ['PENDING', 'SYNCED', 'FAILED']);
 
 // Task enums (for reference tables)
 export const taskStatusEnum = pgEnum('TaskStatus', [
@@ -15,12 +11,7 @@ export const taskStatusEnum = pgEnum('TaskStatus', [
   'CANCELLED',
 ]);
 
-export const taskPriorityEnum = pgEnum('TaskPriority', [
-  'LOW',
-  'MEDIUM',
-  'HIGH',
-  'URGENT',
-]);
+export const taskPriorityEnum = pgEnum('TaskPriority', ['LOW', 'MEDIUM', 'HIGH', 'URGENT']);
 
 // Task Provider enums
 export const taskProviderTypeEnum = pgEnum('TaskProviderType', [
@@ -72,9 +63,7 @@ export type LinearSyncStatus = (typeof linearSyncStatusEnum.enumValues)[number];
 export type TaskStatus = (typeof taskStatusEnum.enumValues)[number];
 export type TaskPriority = (typeof taskPriorityEnum.enumValues)[number];
 export type TaskProviderType = (typeof taskProviderTypeEnum.enumValues)[number];
-export type NormalizedTaskStatus =
-  (typeof normalizedTaskStatusEnum.enumValues)[number];
-export type NormalizedTaskPriority =
-  (typeof normalizedTaskPriorityEnum.enumValues)[number];
+export type NormalizedTaskStatus = (typeof normalizedTaskStatusEnum.enumValues)[number];
+export type NormalizedTaskPriority = (typeof normalizedTaskPriorityEnum.enumValues)[number];
 export type SuggestionType = (typeof suggestionTypeEnum.enumValues)[number];
 export type SuggestionStatus = (typeof suggestionStatusEnum.enumValues)[number];

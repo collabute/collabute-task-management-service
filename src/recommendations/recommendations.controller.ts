@@ -1,11 +1,4 @@
-import {
-  BadRequestException,
-  Body,
-  Controller,
-  Headers,
-  Post,
-  UseGuards,
-} from '@nestjs/common';
+import { BadRequestException, Body, Controller, Headers, Post, UseGuards } from '@nestjs/common';
 import { InternalServiceGuard } from '../common/guards/internal-service.guard';
 import { RecommendationTaskService } from './recommendation-task.service';
 
@@ -39,16 +32,11 @@ interface RecommendationSynthesisRequestDto extends RecommendationEvidenceReques
 @Controller('internal/recommendations')
 @UseGuards(InternalServiceGuard)
 export class RecommendationsController {
-  constructor(
-    private readonly recommendationTaskService: RecommendationTaskService,
-  ) {}
+  constructor(private readonly recommendationTaskService: RecommendationTaskService) {}
 
   @Post('create-task')
-  async createTaskFromRecommendation(
-    @Body() dto: CreateTaskFromRecommendationDto,
-  ) {
-    const suggestionId =
-      await this.recommendationTaskService.createTaskFromRecommendation(dto);
+  async createTaskFromRecommendation(@Body() dto: CreateTaskFromRecommendationDto) {
+    const suggestionId = await this.recommendationTaskService.createTaskFromRecommendation(dto);
     return { success: true, suggestionId };
   }
 
@@ -66,12 +54,11 @@ export class RecommendationsController {
     }
 
     const topK = Math.max(1, Math.min(50, dto.topK ?? 8));
-    const evidence =
-      await this.recommendationTaskService.generateRecommendationEvidence({
-        organizationId,
-        query: dto.query.trim(),
-        topK,
-      });
+    const evidence = await this.recommendationTaskService.generateRecommendationEvidence({
+      organizationId,
+      query: dto.query.trim(),
+      topK,
+    });
 
     return {
       query: dto.query.trim(),
@@ -80,9 +67,7 @@ export class RecommendationsController {
       evidence,
       sources: Array.from(
         new Set(
-          evidence.flatMap((item) =>
-            item.sourceReferences.map((reference) => reference.type),
-          ),
+          evidence.flatMap((item) => item.sourceReferences.map((reference) => reference.type)),
         ),
       ),
     };

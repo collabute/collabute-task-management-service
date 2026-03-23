@@ -2,11 +2,11 @@ import { Injectable, Logger } from '@nestjs/common';
 import { eq, and } from 'drizzle-orm';
 import { generateText, Output } from 'ai';
 import { z } from 'zod';
+import { VercelAiService, PosthogAnalyticsService, type LlmAnalyticsContext } from '../ai';
 import {
-  VercelAiService,
-  PosthogAnalyticsService,
-  type LlmAnalyticsContext,
-} from '../ai';
+  TASK_ANALYTICS_EVENTS,
+  trackTaskEvent,
+} from '../analytics/collabute-analytics';
 import { DrizzleService } from '../database/drizzle.service';
 import {
   taskSuggestions,
@@ -38,9 +38,7 @@ const EnhancedAISuggestionSchema = z.object({
   description: z.string().optional(),
   suggestedTitle: z.string().optional(),
   suggestedDescription: z.string().optional(),
-  suggestedPriority: z
-    .enum(['NONE', 'LOW', 'MEDIUM', 'HIGH', 'URGENT'])
-    .optional(),
+  suggestedPriority: z.enum(['NONE', 'LOW', 'MEDIUM', 'HIGH', 'URGENT']).optional(),
   suggestedDueDate: z.string().optional(),
   confidence: z.number().min(0).max(1),
   reasoning: z.string().optional(),
@@ -130,18 +128,25 @@ export class SuggestionGeneratorService {
     private readonly gatewayMemory: GatewayMemoryClient,
   ) {}
 
-  async generateFromMeeting(
-    input: GenerateSuggestionsInput,
-  ): Promise<string[]> {
+  async generateFromMeeting(input: GenerateSuggestionsInput): Promise<string[]> {
     if (!this.aiService.isAvailable()) {
-      this.logger.warn(
-        'AI service not available, skipping suggestion generation',
-      );
+      this.logger.warn('AI service not available, skipping suggestion generation');
       return [];
     }
 
     const startTime = Date.now();
+    const workflowTraceId = `task_suggestion_workflow_${input.meetingId}`;
     this.logger.log(`Generating suggestions for meeting ${input.meetingId}`);
+    trackTaskEvent(this.analytics, {
+      event: TASK_ANALYTICS_EVENTS.WORKFLOW_STARTED,
+      distinctId: input.userId,
+      organizationId: input.organizationId,
+      traceId: workflowTraceId,
+      properties: {
+        workflowType: 'task_suggestion_generation',
+        meetingId: input.meetingId,
+      },
+    });
 
     // Create PostHog trace
     const trace = this.analytics.createTrace({
@@ -209,10 +214,7 @@ export class SuggestionGeneratorService {
 
       // Post-process suggestions with date and assignee resolution
       const processSpan = trace?.span({ name: 'post-process' });
-      const suggestions = this.postProcessSuggestions(
-        rawSuggestions,
-        enrichedInput,
-      );
+      const suggestions = this.postProcessSuggestions(rawSuggestions, enrichedInput);
       processSpan?.end({ output: { processed: suggestions.length } });
 
       const expiresAt = new Date();
@@ -249,8 +251,7 @@ export class SuggestionGeneratorService {
 
             // Phase 1: Enhanced fields
             confidenceFactors: suggestion.confidenceFactors ?? null,
-            suggestedAssigneeLinearId:
-              suggestion.resolvedAssigneeLinearId ?? null,
+            suggestedAssigneeLinearId: suggestion.resolvedAssigneeLinearId ?? null,
             suggestedAssigneeName: suggestion.suggestedAssigneeName ?? null,
             rawDueDateExpression: suggestion.rawDueDateExpression ?? null,
             duplicateOf: suggestion.duplicateIndicator?.matchingIssueId ?? null,
@@ -281,9 +282,7 @@ export class SuggestionGeneratorService {
         });
       }
 
-      this.logger.log(
-        `Generated ${createdIds.length} suggestions for meeting ${input.meetingId}`,
-      );
+      this.logger.log(`Generated ${createdIds.length} suggestions for meeting ${input.meetingId}`);
 
       // Publish trace to Neo4j graph
       void this.contextPublisher.publishSuggestionGenerated({
@@ -303,12 +302,36 @@ export class SuggestionGeneratorService {
 
       trace?.update({ output: { suggestionsGenerated: createdIds.length } });
       this.analytics.flush().catch(() => {});
+      trackTaskEvent(this.analytics, {
+        event: TASK_ANALYTICS_EVENTS.WORKFLOW_COMPLETED,
+        distinctId: input.userId,
+        organizationId: input.organizationId,
+        traceId: workflowTraceId,
+        properties: {
+          workflowType: 'task_suggestion_generation',
+          meetingId: input.meetingId,
+          suggestionsGenerated: createdIds.length,
+          durationMs: Date.now() - startTime,
+        },
+      });
 
       return createdIds;
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Unknown error';
       trace?.update({ output: { error: message } });
       this.analytics.flush().catch(() => {});
+      trackTaskEvent(this.analytics, {
+        event: TASK_ANALYTICS_EVENTS.WORKFLOW_FAILED,
+        distinctId: input.userId,
+        organizationId: input.organizationId,
+        traceId: workflowTraceId,
+        properties: {
+          workflowType: 'task_suggestion_generation',
+          meetingId: input.meetingId,
+          durationMs: Date.now() - startTime,
+          error: message,
+        },
+      });
       throw error;
     }
   }
@@ -327,13 +350,10 @@ export class SuggestionGeneratorService {
 
       // Resolve assignee if name provided
       if (suggestion.suggestedAssigneeName && input.linearTeamMembers) {
-        const resolved = this.assigneeResolver.resolveAssignee(
-          suggestion.suggestedAssigneeName,
-          {
-            participants: input.participants,
-            linearTeamMembers: input.linearTeamMembers,
-          },
-        );
+        const resolved = this.assigneeResolver.resolveAssignee(suggestion.suggestedAssigneeName, {
+          participants: input.participants,
+          linearTeamMembers: input.linearTeamMembers,
+        });
 
         if (resolved) {
           processed.resolvedAssigneeLinearId = resolved.linearUserId;
@@ -362,9 +382,7 @@ export class SuggestionGeneratorService {
       if (suggestion.relatedIssueKeys && input.existingTasks) {
         processed.resolvedRelatedTaskIds = suggestion.relatedIssueKeys
           .map((key) => {
-            const task = input.existingTasks?.find(
-              (t) => t.externalKey === key,
-            );
+            const task = input.existingTasks?.find((t) => t.externalKey === key);
             return task?.id;
           })
           .filter((id): id is string => !!id);
@@ -424,9 +442,7 @@ export class SuggestionGeneratorService {
         .limit(1);
 
       if (!workspace?.defaultTeamId) {
-        this.logger.debug(
-          `No Linear workspace or default team for org ${input.organizationId}`,
-        );
+        this.logger.debug(`No Linear workspace or default team for org ${input.organizationId}`);
         return enriched;
       }
 
@@ -446,9 +462,7 @@ export class SuggestionGeneratorService {
               email: m.email,
             }));
 
-          this.logger.debug(
-            `Fetched ${enriched.linearTeamMembers.length} Linear team members`,
-          );
+          this.logger.debug(`Fetched ${enriched.linearTeamMembers.length} Linear team members`);
         } catch (error) {
           this.logger.warn(
             `Failed to fetch Linear team members: ${error instanceof Error ? error.message : 'Unknown'}`,
@@ -459,10 +473,7 @@ export class SuggestionGeneratorService {
       // Fetch existing tasks if not provided
       if (!input.existingTasks?.length) {
         try {
-          const result = await this.externalTasks.listTasks(
-            input.organizationId,
-            { limit: 100 },
-          );
+          const result = await this.externalTasks.listTasks(input.organizationId, { limit: 100 });
 
           enriched.existingTasks = result.tasks.map(
             (t): ExistingTaskContext => ({
@@ -505,11 +516,7 @@ export class SuggestionGeneratorService {
     }
 
     const systemPrompt = this.buildSystemPrompt();
-    const userPrompt = this.buildUserPrompt(
-      input,
-      graphContext,
-      memoryAddendum,
-    );
+    const userPrompt = this.buildUserPrompt(input, graphContext, memoryAddendum);
     const analytics: LlmAnalyticsContext = {
       distinctId: input.userId,
       traceId: `task_suggestions_${input.meetingId}`,
@@ -667,8 +674,7 @@ Return an empty array [] if no actionable items found.`;
     if (input.transcriptSegments && input.transcriptSegments.length > 0) {
       prompt += `## Transcript Segments (with timing)\n`;
       input.transcriptSegments.slice(0, 50).forEach((segment) => {
-        const speaker =
-          segment.speakerName || segment.speakerLabel || 'Unknown';
+        const speaker = segment.speakerName || segment.speakerLabel || 'Unknown';
         const timeStr = this.formatTime(segment.startTime);
         prompt += `[${timeStr}] ${speaker}: ${segment.text}\n`;
       });
@@ -792,33 +798,26 @@ Return an empty array [] if no actionable items found.`;
     const serviceKey = process.env.INTERNAL_SERVICE_KEY;
 
     if (!gatewayUrl || !serviceKey) {
-      this.logger.debug(
-        'Gateway URL or service key not configured, skipping context fetch',
-      );
+      this.logger.debug('Gateway URL or service key not configured, skipping context fetch');
       return null;
     }
 
     try {
-      const response = await fetch(
-        `${gatewayUrl}/internal/context/suggestions`,
-        {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'x-internal-key': serviceKey,
-          },
-          body: JSON.stringify({
-            userId: input.userId,
-            organizationId: input.organizationId,
-            meetingId: input.meetingId,
-          }),
+      const response = await fetch(`${gatewayUrl}/internal/context/suggestions`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-internal-key': serviceKey,
         },
-      );
+        body: JSON.stringify({
+          userId: input.userId,
+          organizationId: input.organizationId,
+          meetingId: input.meetingId,
+        }),
+      });
 
       if (!response.ok) {
-        this.logger.warn(
-          `Failed to fetch suggestion context: ${response.status}`,
-        );
+        this.logger.warn(`Failed to fetch suggestion context: ${response.status}`);
         return null;
       }
 

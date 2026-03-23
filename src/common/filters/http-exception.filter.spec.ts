@@ -1,0 +1,81 @@
+import { BadRequestException } from '@nestjs/common';
+import type { ArgumentsHost } from '@nestjs/common';
+import { HttpExceptionFilter } from './http-exception.filter';
+
+describe('HttpExceptionFilter', () => {
+  let filter: HttpExceptionFilter;
+  let mockResponse: {
+    status: jest.Mock;
+    json: jest.Mock;
+    setHeader: jest.Mock;
+  };
+  let mockRequest: {
+    url: string;
+    method: string;
+    headers: Record<string, string>;
+  };
+
+  beforeEach(() => {
+    filter = new HttpExceptionFilter();
+    mockResponse = {
+      status: jest.fn().mockReturnThis(),
+      json: jest.fn(),
+      setHeader: jest.fn(),
+    };
+    mockRequest = {
+      url: '/api/test',
+      method: 'GET',
+      headers: {
+        'x-request-id': 'req_task_123',
+      },
+    };
+  });
+
+  const createMockHost = (): ArgumentsHost =>
+    ({
+      switchToHttp: () => ({
+        getResponse: () => mockResponse,
+        getRequest: () => mockRequest,
+      }),
+    }) as never;
+
+  it('sanitizes unexpected errors while preserving the request envelope', () => {
+    filter.catch(new Error('Database password invalid'), createMockHost());
+
+    expect(mockResponse.status).toHaveBeenCalledWith(500);
+    expect(mockResponse.setHeader).toHaveBeenCalledWith('x-request-id', 'req_task_123');
+    expect(mockResponse.json).toHaveBeenCalledWith({
+      success: false,
+      error: {
+        code: 'INTERNAL_SERVER_ERROR',
+        message: 'Internal server error',
+      },
+      requestId: 'req_task_123',
+      timestamp: expect.any(String),
+      path: '/api/test',
+    });
+  });
+
+  it('preserves structured HttpException messages and codes', () => {
+    filter.catch(
+      new BadRequestException({
+        code: 'LINEAR_NOT_CONNECTED',
+        message: 'No Linear workspace connected',
+      }),
+      createMockHost(),
+    );
+
+    expect(mockResponse.status).toHaveBeenCalledWith(400);
+    expect(mockResponse.json).toHaveBeenCalledWith({
+      success: false,
+      error: {
+        code: 'LINEAR_NOT_CONNECTED',
+        message: 'No Linear workspace connected',
+        details: undefined,
+      },
+      requestId: 'req_task_123',
+      timestamp: expect.any(String),
+      path: '/api/test',
+    });
+  });
+});

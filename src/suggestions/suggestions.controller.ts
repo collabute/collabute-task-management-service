@@ -11,10 +11,12 @@ import {
   UseGuards,
   BadRequestException,
 } from '@nestjs/common';
+import { PosthogAnalyticsService } from '../ai';
 import {
-  CurrentUser,
-  type RequestUser,
-} from '../common/decorators/current-user.decorator';
+  TASK_ANALYTICS_EVENTS,
+  trackTaskEvent,
+} from '../analytics/collabute-analytics';
+import { CurrentUser, type RequestUser } from '../common/decorators/current-user.decorator';
 import { InternalAuthGuard } from '../common/guards';
 import { SuggestionsService } from './suggestions.service';
 import { SuggestionGeneratorService } from './suggestion-generator.service';
@@ -113,6 +115,7 @@ export class SuggestionsController {
     private readonly notificationGenerator: NotificationGeneratorService,
     private readonly triageService: TriageService,
     private readonly inboxClient: InboxClient,
+    private readonly analytics: PosthogAnalyticsService,
   ) {}
 
   @Get()
@@ -149,10 +152,7 @@ export class SuggestionsController {
       throw new BadRequestException('Missing organization context');
     }
 
-    const count = await this.suggestionsService.getPendingCount(
-      resolvedOrganizationId,
-      userId,
-    );
+    const count = await this.suggestionsService.getPendingCount(resolvedOrganizationId, userId);
     return { count };
   }
 
@@ -184,20 +184,13 @@ export class SuggestionsController {
       linearTeamMembers: body.linearTeamMembers,
       transcriptSegments: body.transcriptSegments,
       existingTasks: body.existingTasks,
-      meetingStartTime: body.meetingStartTime
-        ? new Date(body.meetingStartTime)
-        : undefined,
-      sprintEndDate: body.sprintEndDate
-        ? new Date(body.sprintEndDate)
-        : undefined,
+      meetingStartTime: body.meetingStartTime ? new Date(body.meetingStartTime) : undefined,
+      sprintEndDate: body.sprintEndDate ? new Date(body.sprintEndDate) : undefined,
     });
 
     // Fire-and-forget triage after generation
     if (suggestionIds.length > 0) {
-      void this.triageService.triageSuggestions(
-        suggestionIds,
-        body.organizationId,
-      );
+      void this.triageService.triageSuggestions(suggestionIds, body.organizationId);
 
       // Create inbox notification (SUGGESTION_CREATED)
       if (this.inboxClient.isAvailable()) {
@@ -222,20 +215,22 @@ export class SuggestionsController {
   @HttpCode(HttpStatus.OK)
   async approve(
     @Param('id') id: string,
-    @CurrentUser() user: RequestUser,
-    @Body() body: ApproveSuggestionBody,
+    @CurrentUser() user: RequestUser | undefined,
+    @Body() body: ApproveSuggestionBody = {},
   ) {
     // User comes from X-User-ID (gateway injects from Bearer token). Same pattern as external-tasks, linear.
-    const userId = body.userId ?? user.id;
+    const userId = body.userId ?? user?.id;
+    if (!userId) {
+      throw new BadRequestException('Missing user context');
+    }
+
     const result = await this.executorService.approve({
       suggestionId: id,
       userId,
       modifications: body.modifications
         ? {
             ...body.modifications,
-            dueDate: body.modifications.dueDate
-              ? new Date(body.modifications.dueDate)
-              : undefined,
+            dueDate: body.modifications.dueDate ? new Date(body.modifications.dueDate) : undefined,
           }
         : undefined,
     });
@@ -247,11 +242,15 @@ export class SuggestionsController {
   @HttpCode(HttpStatus.OK)
   async reject(
     @Param('id') id: string,
-    @CurrentUser() user: RequestUser,
-    @Body() body: RejectSuggestionBody,
+    @CurrentUser() user: RequestUser | undefined,
+    @Body() body: RejectSuggestionBody = {},
   ) {
     // User comes from X-User-ID (gateway injects from Bearer token). Same pattern as external-tasks, linear.
-    const userId = body.userId ?? user.id;
+    const userId = body.userId ?? user?.id;
+    if (!userId) {
+      throw new BadRequestException('Missing user context');
+    }
+
     await this.executorService.reject({
       suggestionId: id,
       userId,
@@ -286,20 +285,17 @@ export class SuggestionsController {
       const suggestions = await Promise.all(
         suggestionIds.map((id) => this.suggestionsService.getById(id)),
       );
-      const validSuggestions = suggestions.filter(
-        (s): s is NonNullable<typeof s> => s !== null,
-      );
+      const validSuggestions = suggestions.filter((s): s is NonNullable<typeof s> => s !== null);
       if (validSuggestions.length === 0) return;
 
       const meetingTitle = transcriptSummary.slice(0, 50).trim() || 'Meeting';
-      const content =
-        await this.notificationGenerator.generateSuggestionNotification({
-          suggestions: validSuggestions,
-          meetingTitle,
-          meetingBrief: transcriptSummary.slice(0, 300),
-        });
+      const content = await this.notificationGenerator.generateSuggestionNotification({
+        suggestions: validSuggestions,
+        meetingTitle,
+        meetingBrief: transcriptSummary.slice(0, 300),
+      });
 
-      await this.inboxClient.createAndEmitNotification({
+      const notification = await this.inboxClient.createAndEmitNotification({
         userId,
         organizationId,
         type: 'SUGGESTION_CREATED',
@@ -309,16 +305,27 @@ export class SuggestionsController {
         sourceId: meetingId,
         actionUrl: `/meetings/${meetingId}`,
       });
+
+      if (notification) {
+        trackTaskEvent(this.analytics, {
+          event: TASK_ANALYTICS_EVENTS.NOTIFICATION_TICKETS_READY,
+          distinctId: userId,
+          organizationId,
+          traceId: `tickets_ready_${meetingId}`,
+          properties: {
+            meetingId,
+            notificationId: notification.id,
+            suggestionCount: validSuggestions.length,
+          },
+        });
+      }
     } catch (error) {
       // Fire-and-forget; don't fail the main flow
       console.error('Failed to create suggestion inbox notification', error);
     }
   }
 
-  private parseIntParam(
-    value: string | undefined,
-    name: string,
-  ): number | undefined {
+  private parseIntParam(value: string | undefined, name: string): number | undefined {
     if (!value) return undefined;
     const parsed = parseInt(value, 10);
     if (isNaN(parsed)) {
