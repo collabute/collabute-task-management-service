@@ -142,6 +142,13 @@ export interface RejectSuggestionInput {
   reason?: string;
 }
 
+export interface ModifySuggestionInput {
+  suggestionId: string;
+  userId: string;
+  organizationId: string;
+  prompt: string;
+}
+
 export interface ListSuggestionsInput {
   organizationId: string;
   userId?: string;
@@ -182,6 +189,9 @@ export interface SuggestionWithDetails {
   suggestedAssigneeLinearId: string | null;
   suggestedAssigneeName: string | null;
   rawDueDateExpression: string | null;
+  lastModifiedAt: Date | null;
+  lastModificationPrompt: string | null;
+  revisionCount: number;
   duplicateOf: string | null;
   duplicateIndicator: DuplicateIndicator | null;
 
