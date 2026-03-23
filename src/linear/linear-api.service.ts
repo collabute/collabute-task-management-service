@@ -47,12 +47,18 @@ export class LinearApiService {
       .from(linearWorkspaces)
       .where(eq(linearWorkspaces.organizationId, organizationId))
       .limit(1);
-    if (!workspace) throw new BadRequestException('No Linear workspace connected');
+    if (!workspace) {
+      throw new BadRequestException({
+        code: 'LINEAR_NOT_CONNECTED',
+        message: 'No Linear workspace connected',
+      });
+    }
     if (!this.isTokenValid(workspace.tokenExpiresAt)) {
       this.logger.warn(`Linear token expired for org ${organizationId}`);
-      throw new BadRequestException(
-        'Linear access token expired. Please reconnect your Linear workspace.',
-      );
+      throw new BadRequestException({
+        code: 'LINEAR_RECONNECT_REQUIRED',
+        message: 'Linear access token expired. Please reconnect your Linear workspace.',
+      });
     }
 
     // Return cached client only if it matches the current workspace (handles reconnect)
@@ -94,11 +100,15 @@ export class LinearApiService {
     if (!response.ok) {
       if (response.status === 401) {
         this.clearCache(organizationId);
-        throw new BadRequestException(
-          'Linear access token is invalid. Please reconnect your Linear workspace.',
-        );
+        throw new BadRequestException({
+          code: 'LINEAR_RECONNECT_REQUIRED',
+          message: 'Linear access token is invalid. Please reconnect your Linear workspace.',
+        });
       }
-      throw new BadRequestException('Linear API request failed');
+      throw new BadRequestException({
+        code: 'LINEAR_API_REQUEST_FAILED',
+        message: 'Linear API request failed',
+      });
     }
 
     const rawData: unknown = await response.json();
@@ -113,16 +123,23 @@ export class LinearApiService {
       );
       if (isAuthError) {
         this.clearCache(organizationId);
-        throw new BadRequestException(
-          'Linear access token is invalid. Please reconnect your Linear workspace.',
-        );
+        throw new BadRequestException({
+          code: 'LINEAR_RECONNECT_REQUIRED',
+          message: 'Linear access token is invalid. Please reconnect your Linear workspace.',
+        });
       }
-      throw new BadRequestException(
-        `Linear API error: ${data.errors.map((e) => e.message).join(', ')}`,
-      );
+      throw new BadRequestException({
+        code: 'LINEAR_API_REQUEST_FAILED',
+        message: `Linear API error: ${data.errors.map((e) => e.message).join(', ')}`,
+      });
     }
 
-    if (!data.data) throw new BadRequestException('No data returned from Linear API');
+    if (!data.data) {
+      throw new BadRequestException({
+        code: 'LINEAR_API_REQUEST_FAILED',
+        message: 'No data returned from Linear API',
+      });
+    }
     return data.data;
   }
 

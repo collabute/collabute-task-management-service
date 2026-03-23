@@ -90,10 +90,26 @@ export class LinearController {
   /** Returns team members for the default team (for assignee picker) */
   @Get('team-members')
   async getTeamMembers(@CurrentUser() user: RequestUser): Promise<LinearUser[]> {
-    if (!user.organizationId) throw new BadRequestException('User must be part of an organization');
+    if (!user.organizationId) {
+      throw new BadRequestException({
+        code: 'ORGANIZATION_REQUIRED',
+        message: 'User must be part of an organization',
+      });
+    }
     const status = await this.apiService.getWorkspaceStatus(user.organizationId);
-    if (!status.isConnected) throw new BadRequestException('Linear is not connected');
-    if (!status.defaultTeamId) throw new BadRequestException('No default team configured');
+    if (!status.isConnected) {
+      throw new BadRequestException({
+        code: 'LINEAR_NOT_CONNECTED',
+        message: 'Linear is not connected. Reconnect Linear in Settings > Integrations.',
+      });
+    }
+    if (!status.defaultTeamId) {
+      throw new BadRequestException({
+        code: 'LINEAR_DEFAULT_TEAM_REQUIRED',
+        message:
+          'No default Linear team configured. Choose a default team in Settings > Integrations.',
+      });
+    }
     return this.apiService.listTeamMembers(user.organizationId, status.defaultTeamId);
   }
 }

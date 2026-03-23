@@ -3,6 +3,10 @@ import { eq, and } from 'drizzle-orm';
 import { generateText, Output } from 'ai';
 import { z } from 'zod';
 import { VercelAiService, PosthogAnalyticsService, type LlmAnalyticsContext } from '../ai';
+import {
+  TASK_ANALYTICS_EVENTS,
+  trackTaskEvent,
+} from '../analytics/collabute-analytics';
 import { DrizzleService } from '../database/drizzle.service';
 import {
   taskSuggestions,
@@ -131,7 +135,18 @@ export class SuggestionGeneratorService {
     }
 
     const startTime = Date.now();
+    const workflowTraceId = `task_suggestion_workflow_${input.meetingId}`;
     this.logger.log(`Generating suggestions for meeting ${input.meetingId}`);
+    trackTaskEvent(this.analytics, {
+      event: TASK_ANALYTICS_EVENTS.WORKFLOW_STARTED,
+      distinctId: input.userId,
+      organizationId: input.organizationId,
+      traceId: workflowTraceId,
+      properties: {
+        workflowType: 'task_suggestion_generation',
+        meetingId: input.meetingId,
+      },
+    });
 
     // Create PostHog trace
     const trace = this.analytics.createTrace({
@@ -287,12 +302,36 @@ export class SuggestionGeneratorService {
 
       trace?.update({ output: { suggestionsGenerated: createdIds.length } });
       this.analytics.flush().catch(() => {});
+      trackTaskEvent(this.analytics, {
+        event: TASK_ANALYTICS_EVENTS.WORKFLOW_COMPLETED,
+        distinctId: input.userId,
+        organizationId: input.organizationId,
+        traceId: workflowTraceId,
+        properties: {
+          workflowType: 'task_suggestion_generation',
+          meetingId: input.meetingId,
+          suggestionsGenerated: createdIds.length,
+          durationMs: Date.now() - startTime,
+        },
+      });
 
       return createdIds;
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Unknown error';
       trace?.update({ output: { error: message } });
       this.analytics.flush().catch(() => {});
+      trackTaskEvent(this.analytics, {
+        event: TASK_ANALYTICS_EVENTS.WORKFLOW_FAILED,
+        distinctId: input.userId,
+        organizationId: input.organizationId,
+        traceId: workflowTraceId,
+        properties: {
+          workflowType: 'task_suggestion_generation',
+          meetingId: input.meetingId,
+          durationMs: Date.now() - startTime,
+          error: message,
+        },
+      });
       throw error;
     }
   }

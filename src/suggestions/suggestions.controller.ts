@@ -11,6 +11,11 @@ import {
   UseGuards,
   BadRequestException,
 } from '@nestjs/common';
+import { PosthogAnalyticsService } from '../ai';
+import {
+  TASK_ANALYTICS_EVENTS,
+  trackTaskEvent,
+} from '../analytics/collabute-analytics';
 import { CurrentUser, type RequestUser } from '../common/decorators/current-user.decorator';
 import { InternalAuthGuard } from '../common/guards';
 import { SuggestionsService } from './suggestions.service';
@@ -110,6 +115,7 @@ export class SuggestionsController {
     private readonly notificationGenerator: NotificationGeneratorService,
     private readonly triageService: TriageService,
     private readonly inboxClient: InboxClient,
+    private readonly analytics: PosthogAnalyticsService,
   ) {}
 
   @Get()
@@ -289,7 +295,7 @@ export class SuggestionsController {
         meetingBrief: transcriptSummary.slice(0, 300),
       });
 
-      await this.inboxClient.createAndEmitNotification({
+      const notification = await this.inboxClient.createAndEmitNotification({
         userId,
         organizationId,
         type: 'SUGGESTION_CREATED',
@@ -299,6 +305,20 @@ export class SuggestionsController {
         sourceId: meetingId,
         actionUrl: `/meetings/${meetingId}`,
       });
+
+      if (notification) {
+        trackTaskEvent(this.analytics, {
+          event: TASK_ANALYTICS_EVENTS.NOTIFICATION_TICKETS_READY,
+          distinctId: userId,
+          organizationId,
+          traceId: `tickets_ready_${meetingId}`,
+          properties: {
+            meetingId,
+            notificationId: notification.id,
+            suggestionCount: validSuggestions.length,
+          },
+        });
+      }
     } catch (error) {
       // Fire-and-forget; don't fail the main flow
       console.error('Failed to create suggestion inbox notification', error);

@@ -56,22 +56,26 @@ export class InboxClient {
     return Boolean(this.gatewayUrl && this.internalKey && this.meetingServiceUrl);
   }
 
-  async createAndEmitNotification(input: CreateNotificationInput): Promise<void> {
+  async createAndEmitNotification(
+    input: CreateNotificationInput,
+  ): Promise<InboxNotificationResponse | null> {
     if (!this.gatewayUrl || !this.internalKey) {
       this.logger.warn(
         'API_GATEWAY_URL or INTERNAL_SERVICE_KEY not configured, skipping inbox create',
       );
-      return;
+      return null;
     }
 
     const notification = await this.createNotification(input);
-    if (!notification) return;
+    if (!notification) return null;
 
     if (this.meetingServiceUrl) {
       await this.emitViaMeetingService(input.userId, notification);
     } else {
       this.logger.debug('MEETING_SERVICE_URL not configured, notification created but not emitted');
     }
+
+    return notification;
   }
 
   private async createNotification(
