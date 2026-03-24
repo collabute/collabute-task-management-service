@@ -21,6 +21,7 @@ import { InternalAuthGuard } from '../common/guards';
 import { SuggestionsService } from './suggestions.service';
 import { SuggestionGeneratorService } from './suggestion-generator.service';
 import { SuggestionExecutorService } from './suggestion-executor.service';
+import { SuggestionModifierService } from './suggestion-modifier.service';
 import { NotificationGeneratorService } from './notification-generator.service';
 import { TriageService } from './triage.service';
 import { InboxClient } from '../common';
@@ -105,6 +106,12 @@ interface RejectSuggestionBody {
   reason?: string;
 }
 
+interface ModifySuggestionBody {
+  /** Optional - when omitted, user comes from X-User-ID (gateway auth). Used only for internal callers. */
+  userId?: string;
+  prompt?: string;
+}
+
 @Controller('suggestions')
 @UseGuards(InternalAuthGuard)
 export class SuggestionsController {
@@ -112,6 +119,7 @@ export class SuggestionsController {
     private readonly suggestionsService: SuggestionsService,
     private readonly generatorService: SuggestionGeneratorService,
     private readonly executorService: SuggestionExecutorService,
+    private readonly modifierService: SuggestionModifierService,
     private readonly notificationGenerator: NotificationGeneratorService,
     private readonly triageService: TriageService,
     private readonly inboxClient: InboxClient,
@@ -260,6 +268,26 @@ export class SuggestionsController {
     return { success: true };
   }
 
+  @Patch(':id/modify')
+  @HttpCode(HttpStatus.OK)
+  async modify(
+    @Param('id') id: string,
+    @CurrentUser() user: RequestUser | undefined,
+    @Body() body: ModifySuggestionBody = {},
+  ) {
+    return this.modifySuggestion(id, user, body);
+  }
+
+  @Patch(':id')
+  @HttpCode(HttpStatus.OK)
+  async updateSuggestion(
+    @Param('id') id: string,
+    @CurrentUser() user: RequestUser | undefined,
+    @Body() body: ModifySuggestionBody = {},
+  ) {
+    return this.modifySuggestion(id, user, body);
+  }
+
   @Patch(':id/transform')
   @HttpCode(HttpStatus.OK)
   async transformToUpdate(
@@ -270,6 +298,35 @@ export class SuggestionsController {
       id,
       body.targetExternalTaskKey,
     );
+
+    return { suggestion };
+  }
+
+  private async modifySuggestion(
+    id: string,
+    user: RequestUser | undefined,
+    body: ModifySuggestionBody,
+  ) {
+    const userId = user?.id ?? body.userId;
+    if (!userId) {
+      throw new BadRequestException('Missing user context');
+    }
+
+    const organizationId = user?.organizationId;
+    if (!organizationId) {
+      throw new BadRequestException('Missing organization context');
+    }
+
+    if (!body.prompt?.trim()) {
+      throw new BadRequestException('Prompt is required');
+    }
+
+    const suggestion = await this.modifierService.modify({
+      suggestionId: id,
+      userId,
+      organizationId,
+      prompt: body.prompt,
+    });
 
     return { suggestion };
   }

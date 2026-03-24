@@ -15,7 +15,7 @@ export interface SuggestionReviewedEventData {
   suggestionId: string;
   organizationId: string;
   userId: string;
-  action: 'approved' | 'rejected';
+  action: 'approved' | 'rejected' | 'modified';
   suggestionType: string;
   originalConfidence: number;
   modifications?: SuggestionModifications;

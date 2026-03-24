@@ -10,6 +10,7 @@ import {
 import { ExternalTasksService } from '../external-tasks/external-tasks.service';
 import { ContextPublisherService } from '../context-graph/context-publisher.service';
 import { InboxClient } from '../common';
+import { LinearUserMatcherService } from '../linear/linear-user-matcher.service';
 import { NotificationGeneratorService } from './notification-generator.service';
 import type {
   ApproveSuggestionInput,
@@ -26,6 +27,7 @@ export class SuggestionExecutorService {
     private readonly externalTasks: ExternalTasksService,
     private readonly contextPublisher: ContextPublisherService,
     private readonly inboxClient: InboxClient,
+    private readonly linearUserMatcher: LinearUserMatcherService,
     private readonly notificationGenerator: NotificationGeneratorService,
   ) {}
 
@@ -77,7 +79,7 @@ export class SuggestionExecutorService {
 
     // Publish context event for graph storage
     const modifications = input.modifications;
-    const finalAssigneeId = modifications?.assigneeId ?? suggestion.suggestedAssigneeId;
+    const finalAssigneeUserId = await this.resolveFinalAssigneeUserId(suggestion, modifications);
     void this.contextPublisher.publishSuggestionReviewed({
       suggestionId: suggestion.id,
       organizationId: suggestion.organizationId,
@@ -99,13 +101,13 @@ export class SuggestionExecutorService {
               modifications.dueDate?.getTime() !== suggestion.suggestedDueDate?.getTime(),
             assigneeModified:
               !!modifications.assigneeId &&
-              modifications.assigneeId !== suggestion.suggestedAssigneeId,
+              modifications.assigneeId !== suggestion.suggestedAssigneeLinearId,
           }
         : undefined,
       createdExternalTaskId: result.externalTaskId,
       createdExternalTaskKey: result.externalTaskKey,
       sourceMeetingId: suggestion.sourceMeetingId ?? undefined,
-      assigneeUserId: finalAssigneeId ?? undefined,
+      assigneeUserId: finalAssigneeUserId ?? undefined,
     });
 
     return result;
@@ -192,6 +194,8 @@ export class SuggestionExecutorService {
           const title = input.modifications?.title || suggestion.suggestedTitle || suggestion.title;
           const description =
             input.modifications?.description || suggestion.suggestedDescription || '';
+          const assigneeExternalId =
+            input.modifications?.assigneeId ?? suggestion.suggestedAssigneeLinearId ?? undefined;
 
           const projectId = suggestion.targetProjectId ?? connection.defaultProjectId;
           if (!projectId) {
@@ -205,6 +209,7 @@ export class SuggestionExecutorService {
             title,
             description,
             priority: input.modifications?.priority ?? suggestion.suggestedPriority ?? undefined,
+            assigneeExternalId,
             dueDate: input.modifications?.dueDate ?? suggestion.suggestedDueDate ?? undefined,
             projectId,
           });
@@ -243,6 +248,13 @@ export class SuggestionExecutorService {
               updates.description = input.modifications.description;
             if (input.modifications.priority) updates.priority = input.modifications.priority;
             if (input.modifications.dueDate) updates.dueDate = input.modifications.dueDate;
+            if (input.modifications.assigneeId) {
+              updates.assigneeExternalId = input.modifications.assigneeId;
+            }
+          }
+
+          if (updates.assigneeExternalId === undefined && suggestion.suggestedAssigneeLinearId) {
+            updates.assigneeExternalId = suggestion.suggestedAssigneeLinearId;
           }
 
           const updated = await provider.updateTask(suggestion.targetExternalTaskId, updates);
@@ -367,13 +379,19 @@ export class SuggestionExecutorService {
   ): Promise<void> {
     try {
       const modifications = input.modifications;
+      const originalAssigneeId = await this.resolveSuggestedAssigneeUserId(suggestion);
+      const finalAssigneeId = modifications?.assigneeId
+        ? await this.resolvePlatformAssigneeUserId(
+            suggestion.organizationId,
+            modifications.assigneeId,
+          )
+        : originalAssigneeId;
 
       // Determine final values (either modified or original)
       const finalTitle = modifications?.title ?? suggestion.suggestedTitle;
       const finalDescription = modifications?.description ?? suggestion.suggestedDescription;
       const finalPriority = modifications?.priority ?? suggestion.suggestedPriority;
       const finalDueDate = modifications?.dueDate ?? suggestion.suggestedDueDate;
-      const finalAssigneeId = modifications?.assigneeId ?? suggestion.suggestedAssigneeId;
 
       // Calculate diff flags
       const titleModified =
@@ -387,7 +405,8 @@ export class SuggestionExecutorService {
         !!modifications?.dueDate &&
         modifications.dueDate?.getTime() !== suggestion.suggestedDueDate?.getTime();
       const assigneeModified =
-        !!modifications?.assigneeId && modifications.assigneeId !== suggestion.suggestedAssigneeId;
+        !!modifications?.assigneeId &&
+        modifications.assigneeId !== suggestion.suggestedAssigneeLinearId;
 
       await this.drizzle.db.insert(suggestionFeedback).values({
         suggestionId: input.suggestionId,
@@ -398,7 +417,7 @@ export class SuggestionExecutorService {
         originalPriority: suggestion.suggestedPriority,
         originalDueDate: suggestion.suggestedDueDate,
         originalConfidence: suggestion.confidence,
-        originalAssigneeId: suggestion.suggestedAssigneeId,
+        originalAssigneeId,
         originalAssigneeName: suggestion.suggestedAssigneeName,
 
         // Final user-modified values
@@ -441,5 +460,43 @@ export class SuggestionExecutorService {
         }`,
       );
     }
+  }
+
+  private async resolveFinalAssigneeUserId(
+    suggestion: typeof taskSuggestions.$inferSelect,
+    modifications: ApproveSuggestionInput['modifications'] | undefined,
+  ): Promise<string | null> {
+    if (modifications?.assigneeId) {
+      return this.resolvePlatformAssigneeUserId(
+        suggestion.organizationId,
+        modifications.assigneeId,
+      );
+    }
+
+    return this.resolveSuggestedAssigneeUserId(suggestion);
+  }
+
+  private async resolveSuggestedAssigneeUserId(
+    suggestion: typeof taskSuggestions.$inferSelect,
+  ): Promise<string | null> {
+    if (suggestion.suggestedAssigneeId) {
+      return suggestion.suggestedAssigneeId;
+    }
+
+    return this.resolvePlatformAssigneeUserId(
+      suggestion.organizationId,
+      suggestion.suggestedAssigneeLinearId,
+    );
+  }
+
+  private async resolvePlatformAssigneeUserId(
+    organizationId: string,
+    linearUserId: string | null | undefined,
+  ): Promise<string | null> {
+    if (!linearUserId) {
+      return null;
+    }
+
+    return this.linearUserMatcher.findPlatformUserByLinearUser(organizationId, linearUserId);
   }
 }
