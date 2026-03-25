@@ -25,6 +25,7 @@ import { TriageService } from './triage.service';
 import type { ModifySuggestionInput, SuggestionWithDetails } from './suggestion.types';
 
 const DEFAULT_MODEL = 'anthropic/claude-haiku-4.5';
+const LINEAR_RECONNECT_REQUIRED_CODE = 'LINEAR_RECONNECT_REQUIRED';
 const PRIORITY_VALUES: [NormalizedTaskPriority, ...NormalizedTaskPriority[]] = [
   'NONE',
   'LOW',
@@ -86,6 +87,15 @@ type EditableSuggestionRecord = Pick<
   | 'suggestedAssigneeName'
   | 'rawDueDateExpression'
 >;
+type ResolvedDueDate = {
+  date: Date;
+  expression: string | null;
+};
+type ResolvedAssignee = {
+  linearUserId: string;
+  displayName: string;
+  platformUserId: string | null;
+};
 
 @Injectable()
 export class SuggestionModifierService {
@@ -231,6 +241,8 @@ Rules:
 - Never change status, type, source context, duplicate metadata, provider metadata, or target task references.
 - Use "keep" for any field the user did not ask to change.
 - Use "clear" only when the user explicitly asks to remove a value.
+- dueDate must stay "keep" unless the user explicitly asks to change or remove the due date or deadline.
+- assignee must stay "keep" unless the user explicitly asks to change who owns the task.
 - Use assignee.op="self" only when the user clearly means the current authenticated user.
 - For due dates, prefer value as an ISO timestamp when a concrete date is clear. Use expression for relative phrases like "next Friday" or "tomorrow".
 - Do not invent details the user did not request.
@@ -249,8 +261,8 @@ Current suggestion fields:
 - title: ${suggestion.suggestedTitle ?? 'none'}
 - description: ${suggestion.suggestedDescription ?? 'none'}
 - priority: ${suggestion.suggestedPriority ?? 'none'}
-- dueDate: ${suggestion.suggestedDueDate?.toISOString() ?? 'none'}
-- dueDateExpression: ${suggestion.rawDueDateExpression ?? 'none'}
+- dueDateCanonical: ${suggestion.suggestedDueDate?.toISOString() ?? 'none'}
+- dueDateExpressionContext: ${suggestion.rawDueDateExpression ?? 'none'}
 - assignee: ${suggestion.suggestedAssigneeName ?? 'none'}
 
 Only return operations for the editable fields.`;
@@ -261,6 +273,8 @@ Only return operations for the editable fields.`;
     input: ModifySuggestionInput,
     plan: SuggestionModificationPlan,
   ): Promise<EditableSuggestionRecord> {
+    const promptTargetsDueDate = this.promptTargetsDueDate(input.prompt);
+    const promptTargetsAssignee = this.promptTargetsAssignee(input.prompt);
     const nextFields: EditableSuggestionRecord = {
       suggestedTitle: suggestion.suggestedTitle,
       suggestedDescription: suggestion.suggestedDescription,
@@ -286,18 +300,22 @@ Only return operations for the editable fields.`;
       nextFields.suggestedPriority = plan.priority.value;
     }
 
-    if (plan.dueDate.op === 'clear') {
+    const dueDateOperation = promptTargetsDueDate ? plan.dueDate : { op: 'keep' as const };
+    if (dueDateOperation.op === 'clear') {
       nextFields.suggestedDueDate = null;
       nextFields.rawDueDateExpression = null;
-    } else if (plan.dueDate.op === 'set') {
-      const resolvedDueDate = this.resolveDueDate(plan.dueDate);
-      nextFields.suggestedDueDate = resolvedDueDate.date;
-      nextFields.rawDueDateExpression = resolvedDueDate.expression;
+    } else if (dueDateOperation.op === 'set') {
+      const resolvedDueDate = this.resolveDueDate(dueDateOperation);
+      if (!this.shouldPreserveExistingDueDate(suggestion, resolvedDueDate)) {
+        nextFields.suggestedDueDate = resolvedDueDate.date;
+        nextFields.rawDueDateExpression = resolvedDueDate.expression;
+      }
     }
 
-    const assigneeOperation =
-      plan.assignee.op === 'keep' && this.promptImpliesSelfAssignment(input.prompt)
-        ? { op: 'self' as const }
+    const assigneeOperation = !promptTargetsAssignee
+      ? ({ op: 'keep' } as const)
+      : this.promptImpliesSelfAssignment(input.prompt)
+        ? ({ op: 'self' } as const)
         : plan.assignee;
 
     if (assigneeOperation.op === 'clear') {
@@ -322,10 +340,9 @@ Only return operations for the editable fields.`;
     return nextFields;
   }
 
-  private resolveDueDate(operation: Extract<SuggestionModificationPlan['dueDate'], { op: 'set' }>): {
-    date: Date;
-    expression: string | null;
-  } {
+  private resolveDueDate(
+    operation: Extract<SuggestionModificationPlan['dueDate'], { op: 'set' }>,
+  ): ResolvedDueDate {
     const value = operation.value?.trim();
     if (value) {
       const parsed = new Date(value);
@@ -353,64 +370,93 @@ Only return operations for the editable fields.`;
     };
   }
 
+  private shouldPreserveExistingDueDate(
+    suggestion: typeof taskSuggestions.$inferSelect,
+    next: ResolvedDueDate,
+  ): boolean {
+    return (
+      !this.dateChanged(suggestion.suggestedDueDate, next.date) &&
+      this.normalizeTextValue(suggestion.rawDueDateExpression) ===
+        this.normalizeTextValue(next.expression)
+    );
+  }
+
   private async resolveSelfAssignee(
     organizationId: string,
     userId: string,
   ): Promise<{ linearUserId: string; displayName: string; platformUserId: string }> {
-    const linearUserId = await this.linearUserMatcher.findLinearUserByPlatformUser(
+    const cachedIdentity = await this.linearUserMatcher.findCachedLinearIdentityByPlatformUser(
       organizationId,
       userId,
     );
-    if (!linearUserId) {
-      throw new BadRequestException(
-        'Your account is not matched to a Linear user yet. Sync Linear users in Settings first.',
-      );
-    }
+    try {
+      const teamMembers = await this.getDefaultTeamMembers(organizationId);
+      if (!cachedIdentity) {
+        throw new BadRequestException(
+          'Your account is not matched to a Linear user yet. Sync Linear users in Settings first.',
+        );
+      }
 
-    const teamMembers = await this.getDefaultTeamMembers(organizationId);
-    const member = teamMembers.find((item) => item.id === linearUserId && item.active);
-    if (!member) {
-      throw new BadRequestException(
-        'Your Linear user is not available in the default team for assignee suggestions.',
-      );
-    }
+      const member = teamMembers.find((item) => item.id === cachedIdentity.linearUserId && item.active);
+      if (!member) {
+        throw new BadRequestException(
+          'Your Linear user is not available in the default team for assignee suggestions.',
+        );
+      }
 
-    return {
-      linearUserId: member.id,
-      displayName: member.displayName ?? member.name,
-      platformUserId: userId,
-    };
+      return {
+        linearUserId: member.id,
+        displayName: member.displayName ?? member.name,
+        platformUserId: userId,
+      };
+    } catch (error) {
+      if (!this.isLinearReconnectRequiredError(error) || !cachedIdentity) {
+        throw error;
+      }
+
+      return {
+        linearUserId: cachedIdentity.linearUserId,
+        displayName: cachedIdentity.displayName,
+        platformUserId: userId,
+      };
+    }
   }
 
   private async resolveNamedAssignee(
     organizationId: string,
     assigneeName: string,
-  ): Promise<{ linearUserId: string; displayName: string; platformUserId: string | null }> {
-    const teamMembers = await this.getDefaultTeamMembers(organizationId);
-    const resolved = this.assigneeResolver.resolveAssignee(assigneeName, {
-      linearTeamMembers: teamMembers
+  ): Promise<ResolvedAssignee> {
+    try {
+      const teamMembers = await this.getDefaultTeamMembers(organizationId);
+      const liveMembers = teamMembers
         .filter((member) => member.active)
         .map((member) => ({
           linearUserId: member.id,
           displayName: member.displayName ?? member.name,
           email: member.email,
-        })),
-    });
+        }));
 
-    if (!resolved) {
-      throw new BadRequestException(`Unable to resolve assignee "${assigneeName}"`);
+      return this.resolveAssigneeAgainstMembers(organizationId, assigneeName, liveMembers);
+    } catch (error) {
+      if (!this.isLinearReconnectRequiredError(error)) {
+        throw error;
+      }
+
+      const cachedMembers = await this.linearUserMatcher.listCachedOrgLinearUsers(organizationId);
+      const fallback = this.assigneeResolver.resolveAssignee(assigneeName, {
+        linearTeamMembers: cachedMembers,
+      });
+
+      if (!fallback) {
+        throw error;
+      }
+
+      return {
+        linearUserId: fallback.linearUserId,
+        displayName: fallback.displayName,
+        platformUserId: fallback.platformUserId ?? null,
+      };
     }
-
-    return {
-      linearUserId: resolved.linearUserId,
-      displayName: resolved.displayName,
-      platformUserId:
-        resolved.platformUserId ??
-        (await this.linearUserMatcher.findPlatformUserByLinearUser(
-          organizationId,
-          resolved.linearUserId,
-        )),
-    };
   }
 
   private async getDefaultTeamMembers(organizationId: string): Promise<LinearUser[]> {
@@ -431,7 +477,7 @@ Only return operations for the editable fields.`;
   }
 
   private promptImpliesSelfAssignment(prompt: string): boolean {
-    const normalized = prompt.toLowerCase();
+    const normalized = prompt.toLowerCase().replace(/[-–—]+/g, ' ');
 
     if (
       /\b(?:do\s+not|don't|dont|not)\s+assign(?:ed)?(?:\s+\w+){0,3}\s+to\s+me\b/.test(
@@ -450,6 +496,110 @@ Only return operations for the editable fields.`;
       /\bgive\s+it\s+to\s+me\b/.test(normalized) ||
       /\bi(?:\s+will|'ll)\s+take\s+it\b/.test(normalized)
     );
+  }
+
+  private promptTargetsDueDate(prompt: string): boolean {
+    const normalized = prompt.toLowerCase().trim().replace(/[-–—]+/g, ' ');
+    const referencesDueField =
+      /\b(due date|deadline|target date|delivery date)\b/.test(normalized) ||
+      /\b(due|deadline)\b/.test(normalized);
+    const requestsDateChange =
+      /\b(move|push|postpone|delay|set|change|update|reschedule|remove|clear)\b/.test(normalized);
+    const containsDateExpression =
+      /\b(today|tomorrow|next week|end of week|end of month|eod|eow|eom|asap|urgent|immediately)\b/.test(
+        normalized,
+      ) ||
+      /\b(?:by|this|next)\s+(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b/.test(
+        normalized,
+      ) ||
+      /\bin \d+ (?:days?|weeks?)\b/.test(normalized) ||
+      /\b(?:early|mid|late)\s+(?:january|february|march|april|may|june|july|august|september|october|november|december)(?:\s+\d{4})?\b/.test(
+        normalized,
+      ) ||
+      /\b(?:beginning|middle|end) of (?:january|february|march|april|may|june|july|august|september|october|november|december)(?:\s+\d{4})?\b/.test(
+        normalized,
+      ) ||
+      /\b\d{4}-\d{2}-\d{2}\b/.test(normalized);
+
+    return referencesDueField || (requestsDateChange && containsDateExpression);
+  }
+
+  private promptTargetsAssignee(prompt: string): boolean {
+    const normalized = prompt.toLowerCase().trim().replace(/[-–—]+/g, ' ');
+    return (
+      this.promptImpliesSelfAssignment(prompt) ||
+      /\b(assign(?:ed|ment)?|assignee|owner|ownership|responsible)\b/.test(normalized) ||
+      (/\b(set|change|update|make|give|move|switch|reassign)\b/.test(normalized) &&
+        /\bto\s+(?:me|myself|[a-z][a-z]+(?:\s+[a-z][a-z]+){0,2})\b/.test(normalized))
+    );
+  }
+
+  private async resolveAssigneeAgainstMembers(
+    organizationId: string,
+    assigneeName: string,
+    linearTeamMembers: Array<{
+      linearUserId: string;
+      displayName: string;
+      email?: string;
+      platformUserId?: string;
+    }>,
+  ): Promise<ResolvedAssignee> {
+    const resolved = this.assigneeResolver.resolveAssignee(assigneeName, {
+      linearTeamMembers,
+    });
+
+    if (!resolved) {
+      throw new BadRequestException(`Unable to resolve assignee "${assigneeName}"`);
+    }
+
+    return {
+      linearUserId: resolved.linearUserId,
+      displayName: resolved.displayName,
+      platformUserId:
+        resolved.platformUserId ??
+        (await this.linearUserMatcher.findPlatformUserByLinearUser(
+          organizationId,
+          resolved.linearUserId,
+        )),
+    };
+  }
+
+  private isLinearReconnectRequiredError(error: unknown): boolean {
+    if (!(error instanceof BadRequestException)) {
+      return false;
+    }
+
+    const response = error.getResponse();
+    if (typeof response === 'string') {
+      return response.includes(LINEAR_RECONNECT_REQUIRED_CODE);
+    }
+
+    if (!response || typeof response !== 'object') {
+      return false;
+    }
+
+    const code =
+      ('code' in response && typeof response.code === 'string'
+        ? response.code
+        : undefined) ??
+      ('message' in response &&
+      response.message &&
+      typeof response.message === 'object' &&
+      'code' in response.message &&
+      typeof response.message.code === 'string'
+        ? response.message.code
+        : undefined);
+
+    return code === LINEAR_RECONNECT_REQUIRED_CODE;
+  }
+
+  private normalizeTextValue(value: string | null | undefined): string | null {
+    if (typeof value !== 'string') {
+      return null;
+    }
+
+    const normalized = value.trim().toLowerCase().replace(/[-–—]+/g, ' ');
+    return normalized.length > 0 ? normalized : null;
   }
 
   private getChangeFlags(
