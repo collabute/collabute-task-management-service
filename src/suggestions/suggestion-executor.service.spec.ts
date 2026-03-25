@@ -179,4 +179,99 @@ describe('SuggestionExecutorService', () => {
       }),
     );
   });
+
+  it('records assignee feedback when approval overrides an AI-edited assignee', async () => {
+    const drizzle = createDbMock();
+    const provider = {
+      createTask: jest.fn().mockResolvedValue({
+        id: 'task_456',
+        externalId: 'issue_456',
+        externalKey: 'ENG-456',
+        externalUrl: 'https://linear.app/issue/ENG-456',
+        title: 'Ship release by April 20',
+        description: 'Prepare the release notes and ship it.',
+        status: 'TODO',
+        priority: 'HIGH',
+        assigneeUserId: null,
+        assigneeExternalId: 'lin_assignee_override',
+        assigneeName: 'Sadi Example',
+        assigneeAvatarUrl: null,
+        reporterExternalId: null,
+        dueDate: new Date('2026-04-20T17:00:00.000Z'),
+        providerMetadata: {},
+        externalCreatedAt: new Date('2026-03-23T09:00:00.000Z'),
+        externalUpdatedAt: new Date('2026-03-23T09:00:00.000Z'),
+        lastSyncedAt: new Date('2026-03-23T09:00:00.000Z'),
+        syncDirection: 'outbound',
+      }),
+    };
+    const externalTasks = {
+      getProviderForSuggestion: jest.fn().mockResolvedValue({
+        provider,
+        connection: {
+          defaultProjectId: 'team_123',
+        },
+      }),
+    };
+    const contextPublisher = {
+      publishSuggestionReviewed: jest.fn().mockResolvedValue(undefined),
+    };
+    const inboxClient = {
+      isAvailable: jest.fn().mockReturnValue(false),
+    };
+    const linearUserMatcher = {
+      findPlatformUserByLinearUser: jest
+        .fn()
+        .mockResolvedValueOnce('user_assignee_123')
+        .mockResolvedValueOnce('user_sadi_123')
+        .mockResolvedValueOnce('user_sadi_123'),
+    };
+    const notificationGenerator = {
+      generateTaskUpdateNotification: jest.fn(),
+    };
+    const service = new SuggestionExecutorService(
+      drizzle as never,
+      externalTasks as never,
+      contextPublisher as never,
+      inboxClient as never,
+      linearUserMatcher as never,
+      notificationGenerator as never,
+    );
+
+    drizzle.mocks.selectLimit.mockResolvedValue([createSuggestion()]);
+
+    const result = await service.approve({
+      suggestionId: 'sug_123',
+      userId: 'user_123',
+      modifications: {
+        assigneeId: 'lin_assignee_override',
+      },
+    });
+
+    expect(result).toEqual({
+      success: true,
+      externalTaskId: 'issue_456',
+      externalTaskKey: 'ENG-456',
+    });
+    expect(provider.createTask).toHaveBeenCalledWith(
+      expect.objectContaining({
+        assigneeExternalId: 'lin_assignee_override',
+      }),
+    );
+    expect(drizzle.mocks.insertValues.mock.calls[0][0]).toEqual(
+      expect.objectContaining({
+        originalAssigneeId: 'user_assignee_123',
+        finalAssigneeId: 'user_sadi_123',
+        assigneeModified: true,
+      }),
+    );
+    expect(contextPublisher.publishSuggestionReviewed).toHaveBeenCalledWith(
+      expect.objectContaining({
+        assigneeUserId: 'user_sadi_123',
+        modifications: expect.objectContaining({
+          assigneeModified: true,
+        }),
+      }),
+    );
+  });
 });

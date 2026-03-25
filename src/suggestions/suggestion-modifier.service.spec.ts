@@ -4,6 +4,7 @@ import {
   NotFoundException,
   ServiceUnavailableException,
 } from '@nestjs/common';
+import type { LinearTeamMember } from './suggestion.types';
 import type { SuggestionWithDetails } from './suggestion.types';
 
 jest.mock('@paralleldrive/cuid2', () => ({
@@ -161,6 +162,8 @@ describe('SuggestionModifierService', () => {
   let linearUserMatcher: {
     findLinearUserByPlatformUser: jest.Mock;
     findPlatformUserByLinearUser: jest.Mock;
+    findCachedLinearIdentityByPlatformUser: jest.Mock;
+    listCachedOrgLinearUsers: jest.Mock;
   };
   let suggestionsService: {
     getById: jest.Mock;
@@ -195,6 +198,8 @@ describe('SuggestionModifierService', () => {
     linearUserMatcher = {
       findLinearUserByPlatformUser: jest.fn(),
       findPlatformUserByLinearUser: jest.fn(),
+      findCachedLinearIdentityByPlatformUser: jest.fn(),
+      listCachedOrgLinearUsers: jest.fn().mockResolvedValue([]),
     };
     suggestionsService = {
       getById: jest.fn(),
@@ -318,6 +323,41 @@ describe('SuggestionModifierService', () => {
     );
   });
 
+  it('resolves fuzzy month phrases when the prompt explicitly changes the due date', async () => {
+    const suggestion = createSuggestion();
+    const updatedSuggestion = createSuggestionDetails({
+      suggestedDueDate: new Date('2026-04-15T13:00:00.000Z'),
+      rawDueDateExpression: 'mid-April 2026',
+      lastModifiedAt: new Date('2026-03-23T09:00:00.000Z'),
+      lastModificationPrompt: 'Move the due date to mid-April 2026',
+      revisionCount: 1,
+    });
+
+    drizzle.mocks.selectLimit.mockResolvedValue([suggestion]);
+    aiService.generateStructuredOutput.mockResolvedValue({
+      title: { op: 'keep' },
+      description: { op: 'keep' },
+      priority: { op: 'keep' },
+      dueDate: { op: 'set', expression: 'mid-April 2026' },
+      assignee: { op: 'keep' },
+    });
+    suggestionsService.getById.mockResolvedValue(updatedSuggestion);
+
+    await service.modify({
+      suggestionId: 'sug_123',
+      userId: 'user_123',
+      organizationId: 'org_123',
+      prompt: 'Move the due date to mid-April 2026',
+    });
+
+    expect(drizzle.mocks.updateSet).toHaveBeenCalledWith(
+      expect.objectContaining({
+        suggestedDueDate: new Date('2026-04-15T13:00:00.000Z'),
+        rawDueDateExpression: 'mid-April 2026',
+      }),
+    );
+  });
+
   it('clears an existing due date and expression when requested', async () => {
     const suggestion = createSuggestion({
       suggestedDueDate: new Date('2026-04-20T17:00:00.000Z'),
@@ -367,6 +407,74 @@ describe('SuggestionModifierService', () => {
     );
   });
 
+  it('ignores incidental AI due-date rewrites when the prompt is not about due dates', async () => {
+    const updatedSuggestion = createSuggestionDetails({
+      revisionCount: 4,
+      lastModificationPrompt: 'Previous edit',
+    });
+
+    drizzle.mocks.selectLimit.mockResolvedValue([
+      createSuggestion({
+        revisionCount: 4,
+      }),
+    ]);
+    aiService.generateStructuredOutput.mockResolvedValue({
+      title: { op: 'keep' },
+      description: { op: 'keep' },
+      priority: { op: 'keep' },
+      dueDate: { op: 'set', expression: 'mid-April 2026' },
+      assignee: { op: 'keep' },
+    });
+    suggestionsService.getById.mockResolvedValue(updatedSuggestion);
+
+    const result = await service.modify({
+      suggestionId: 'sug_123',
+      userId: 'user_123',
+      organizationId: 'org_123',
+      prompt: 'Make this task more detailed',
+    });
+
+    expect(result).toBe(updatedSuggestion);
+    expect(drizzle.mocks.updateSet).not.toHaveBeenCalled();
+    expect(drizzle.mocks.insertValues).not.toHaveBeenCalled();
+  });
+
+  it('does not create a bogus revision when a fuzzy due date resolves to the current stored value', async () => {
+    const currentSuggestion = createSuggestionDetails({
+      suggestedDueDate: new Date('2026-04-15T13:00:00.000Z'),
+      rawDueDateExpression: 'mid-April 2026',
+      revisionCount: 4,
+      lastModificationPrompt: 'Previous edit',
+    });
+
+    drizzle.mocks.selectLimit.mockResolvedValue([
+      createSuggestion({
+        suggestedDueDate: new Date('2026-04-15T13:00:00.000Z'),
+        rawDueDateExpression: 'mid-April 2026',
+        revisionCount: 4,
+      }),
+    ]);
+    aiService.generateStructuredOutput.mockResolvedValue({
+      title: { op: 'keep' },
+      description: { op: 'keep' },
+      priority: { op: 'keep' },
+      dueDate: { op: 'set', expression: 'mid-April 2026' },
+      assignee: { op: 'keep' },
+    });
+    suggestionsService.getById.mockResolvedValue(currentSuggestion);
+
+    const result = await service.modify({
+      suggestionId: 'sug_123',
+      userId: 'user_123',
+      organizationId: 'org_123',
+      prompt: 'Move the due date to mid-April 2026',
+    });
+
+    expect(result).toBe(currentSuggestion);
+    expect(drizzle.mocks.updateSet).not.toHaveBeenCalled();
+    expect(drizzle.mocks.insertValues).not.toHaveBeenCalled();
+  });
+
   it('resolves self-assignment through the Linear identity match', async () => {
     const suggestion = createSuggestion();
     const updatedSuggestion = createSuggestionDetails({
@@ -384,6 +492,12 @@ describe('SuggestionModifierService', () => {
       priority: { op: 'keep' },
       dueDate: { op: 'keep' },
       assignee: { op: 'keep' },
+    });
+    linearUserMatcher.findCachedLinearIdentityByPlatformUser.mockResolvedValue({
+      linearUserId: 'lin_self',
+      displayName: 'Alice Example',
+      email: 'alice@example.com',
+      platformUserId: 'user_123',
     });
     linearUserMatcher.findLinearUserByPlatformUser.mockResolvedValue('lin_self');
     linearApi.getWorkspaceStatus.mockResolvedValue({
@@ -409,7 +523,9 @@ describe('SuggestionModifierService', () => {
       prompt: 'Assign this to me',
     });
 
-    expect(linearUserMatcher.findLinearUserByPlatformUser).toHaveBeenCalledWith(
+    expect(
+      linearUserMatcher.findCachedLinearIdentityByPlatformUser,
+    ).toHaveBeenCalledWith(
       'org_123',
       'user_123',
     );
@@ -425,6 +541,64 @@ describe('SuggestionModifierService', () => {
         modifications: expect.objectContaining({
           assigneeModified: true,
         }),
+      }),
+    );
+  });
+
+  it('resolves a named assignee from cached local identities when the Linear token is expired', async () => {
+    const updatedSuggestion = createSuggestionDetails({
+      suggestedAssigneeLinearId: 'lin_sadi',
+      suggestedAssigneeName: 'Sadi Example',
+      revisionCount: 1,
+    });
+    const reconnectRequired = new BadRequestException({
+      code: 'LINEAR_RECONNECT_REQUIRED',
+      message: 'Linear access token expired. Please reconnect your Linear workspace.',
+    });
+    const cachedMembers: LinearTeamMember[] = [
+      {
+        linearUserId: 'lin_sadi',
+        displayName: 'Sadi Example',
+        email: 'sadi@example.com',
+        platformUserId: 'user_sadi',
+      },
+    ];
+
+    drizzle.mocks.selectLimit.mockResolvedValue([createSuggestion()]);
+    aiService.generateStructuredOutput.mockResolvedValue({
+      title: { op: 'keep' },
+      description: { op: 'keep' },
+      priority: { op: 'keep' },
+      dueDate: { op: 'keep' },
+      assignee: { op: 'set', value: 'Sadi Example' },
+    });
+    linearApi.getWorkspaceStatus.mockResolvedValue({
+      isConnected: true,
+      defaultTeamId: 'team_123',
+    });
+    linearApi.listTeamMembers.mockRejectedValue(reconnectRequired);
+    linearUserMatcher.listCachedOrgLinearUsers.mockResolvedValue(cachedMembers);
+    assigneeResolver.resolveAssignee.mockReturnValue({
+      linearUserId: 'lin_sadi',
+      displayName: 'Sadi Example',
+      platformUserId: 'user_sadi',
+      confidence: 1,
+      matchReason: 'exact_name',
+    });
+    suggestionsService.getById.mockResolvedValue(updatedSuggestion);
+
+    await service.modify({
+      suggestionId: 'sug_123',
+      userId: 'user_123',
+      organizationId: 'org_123',
+      prompt: 'Assign this to Sadi Example',
+    });
+
+    expect(drizzle.mocks.updateSet).toHaveBeenCalledWith(
+      expect.objectContaining({
+        suggestedAssigneeId: 'user_sadi',
+        suggestedAssigneeLinearId: 'lin_sadi',
+        suggestedAssigneeName: 'Sadi Example',
       }),
     );
   });
@@ -461,6 +635,40 @@ describe('SuggestionModifierService', () => {
         prompt: 'Assign it to Bob Unknown',
       }),
     ).rejects.toThrow(new BadRequestException('Unable to resolve assignee "Bob Unknown"'));
+  });
+
+  it('returns reconnect-required when an explicit assignee change cannot be resolved from cache', async () => {
+    const reconnectRequired = new BadRequestException({
+      code: 'LINEAR_RECONNECT_REQUIRED',
+      message: 'Linear access token expired. Please reconnect your Linear workspace.',
+    });
+
+    drizzle.mocks.selectLimit.mockResolvedValue([createSuggestion()]);
+    aiService.generateStructuredOutput.mockResolvedValue({
+      title: { op: 'keep' },
+      description: { op: 'keep' },
+      priority: { op: 'keep' },
+      dueDate: { op: 'keep' },
+      assignee: { op: 'set', value: 'Sadi Example' },
+    });
+    linearApi.getWorkspaceStatus.mockResolvedValue({
+      isConnected: true,
+      defaultTeamId: 'team_123',
+    });
+    linearApi.listTeamMembers.mockRejectedValue(reconnectRequired);
+    linearUserMatcher.listCachedOrgLinearUsers.mockResolvedValue([]);
+
+    try {
+      await service.modify({
+        suggestionId: 'sug_123',
+        userId: 'user_123',
+        organizationId: 'org_123',
+        prompt: 'Assign this to Sadi Example',
+      });
+      throw new Error('Expected modify() to throw');
+    } catch (error) {
+      expect(error).toBe(reconnectRequired);
+    }
   });
 
   it('returns the current suggestion on a no-op edit without creating a revision', async () => {
@@ -603,5 +811,59 @@ describe('SuggestionModifierService', () => {
         suggestedAssigneeName: 'John Example',
       }),
     );
+  });
+
+  it('ignores incidental AI assignee rewrites when the prompt is not about assignees', async () => {
+    const updatedSuggestion = createSuggestionDetails({
+      suggestedTitle: 'Ship release with more detail',
+      revisionCount: 1,
+    });
+
+    drizzle.mocks.selectLimit.mockResolvedValue([createSuggestion()]);
+    aiService.generateStructuredOutput.mockResolvedValue({
+      title: { op: 'set', value: 'Ship release with more detail' },
+      description: { op: 'keep' },
+      priority: { op: 'keep' },
+      dueDate: { op: 'keep' },
+      assignee: { op: 'set', value: 'Sadi Example' },
+    });
+    suggestionsService.getById.mockResolvedValue(updatedSuggestion);
+
+    await service.modify({
+      suggestionId: 'sug_123',
+      userId: 'user_123',
+      organizationId: 'org_123',
+      prompt: 'Make the task more detailed',
+    });
+
+    expect(linearApi.listTeamMembers).not.toHaveBeenCalled();
+    expect(drizzle.mocks.updateSet).toHaveBeenCalledWith(
+      expect.objectContaining({
+        suggestedTitle: 'Ship release with more detail',
+        suggestedAssigneeId: null,
+        suggestedAssigneeLinearId: null,
+        suggestedAssigneeName: null,
+      }),
+    );
+  });
+
+  it('rejects unsupported explicit fuzzy due-date phrases after the expanded parser is tried', async () => {
+    drizzle.mocks.selectLimit.mockResolvedValue([createSuggestion()]);
+    aiService.generateStructuredOutput.mockResolvedValue({
+      title: { op: 'keep' },
+      description: { op: 'keep' },
+      priority: { op: 'keep' },
+      dueDate: { op: 'set', expression: 'sometime after launch' },
+      assignee: { op: 'keep' },
+    });
+
+    await expect(
+      service.modify({
+        suggestionId: 'sug_123',
+        userId: 'user_123',
+        organizationId: 'org_123',
+        prompt: 'Move the due date to sometime after launch',
+      }),
+    ).rejects.toThrow(new BadRequestException('Unable to resolve due date "sometime after launch"'));
   });
 });

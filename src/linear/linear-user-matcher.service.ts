@@ -3,6 +3,7 @@ import { and, eq } from 'drizzle-orm';
 import { DrizzleService, linearIdentities, linearWorkspaces, users, members } from '../database';
 import { LinearApiService } from './linear-api.service';
 import type { LinearUserMatchResult } from './linear.types';
+import type { LinearTeamMember } from '../suggestions/suggestion.types';
 
 @Injectable()
 export class LinearUserMatcherService {
@@ -145,6 +146,75 @@ export class LinearUserMatcherService {
       )
       .limit(1);
     return identity?.userId ?? null;
+  }
+
+  async findCachedLinearIdentityByPlatformUser(
+    organizationId: string,
+    platformUserId: string,
+  ): Promise<LinearTeamMember | null> {
+    const [identity] = await this.drizzle.db
+      .select({
+        linearUserId: linearIdentities.linearUserId,
+        linearDisplayName: linearIdentities.linearDisplayName,
+        linearEmail: linearIdentities.linearEmail,
+        platformUserId: users.id,
+        platformUserName: users.name,
+        platformUserEmail: users.email,
+      })
+      .from(linearIdentities)
+      .innerJoin(linearWorkspaces, eq(linearIdentities.workspaceId, linearWorkspaces.id))
+      .innerJoin(users, eq(linearIdentities.userId, users.id))
+      .innerJoin(members, eq(users.id, members.userId))
+      .where(
+        and(
+          eq(linearWorkspaces.organizationId, organizationId),
+          eq(users.id, platformUserId),
+          eq(members.organizationId, organizationId),
+        ),
+      )
+      .limit(1);
+
+    if (!identity) {
+      return null;
+    }
+
+    return {
+      linearUserId: identity.linearUserId,
+      displayName:
+        identity.linearDisplayName ?? identity.platformUserName ?? identity.platformUserEmail,
+      email: identity.linearEmail ?? identity.platformUserEmail,
+      platformUserId: identity.platformUserId,
+    };
+  }
+
+  async listCachedOrgLinearUsers(organizationId: string): Promise<LinearTeamMember[]> {
+    const identities = await this.drizzle.db
+      .select({
+        linearUserId: linearIdentities.linearUserId,
+        linearDisplayName: linearIdentities.linearDisplayName,
+        linearEmail: linearIdentities.linearEmail,
+        platformUserId: users.id,
+        platformUserName: users.name,
+        platformUserEmail: users.email,
+      })
+      .from(linearIdentities)
+      .innerJoin(linearWorkspaces, eq(linearIdentities.workspaceId, linearWorkspaces.id))
+      .innerJoin(users, eq(linearIdentities.userId, users.id))
+      .innerJoin(members, eq(users.id, members.userId))
+      .where(
+        and(
+          eq(linearWorkspaces.organizationId, organizationId),
+          eq(members.organizationId, organizationId),
+        ),
+      );
+
+    return identities.map((identity) => ({
+      linearUserId: identity.linearUserId,
+      displayName:
+        identity.linearDisplayName ?? identity.platformUserName ?? identity.platformUserEmail,
+      email: identity.linearEmail ?? identity.platformUserEmail,
+      platformUserId: identity.platformUserId,
+    }));
   }
 
   private fuzzyMatchByName(

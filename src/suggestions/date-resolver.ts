@@ -22,6 +22,29 @@ interface ResolvedDate {
 }
 
 const DAY_NAMES = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'];
+const MONTH_NAMES = [
+  'january',
+  'february',
+  'march',
+  'april',
+  'may',
+  'june',
+  'july',
+  'august',
+  'september',
+  'october',
+  'november',
+  'december',
+];
+const MONTH_REGEX =
+  'january|february|march|april|may|june|july|august|september|october|november|december';
+const FUZZY_MONTH_DAY: Record<'early' | 'beginning' | 'mid' | 'middle' | 'late', number> = {
+  early: 7,
+  beginning: 7,
+  mid: 15,
+  middle: 15,
+  late: 24,
+};
 
 /**
  * Resolve a natural language date expression to an actual date
@@ -36,7 +59,7 @@ export function resolveDate(
     defaultHour = 17, // 5 PM
   } = context;
 
-  const normalized = expression.toLowerCase().trim();
+  const normalized = expression.toLowerCase().trim().replace(/[-–—]+/g, ' ');
   const ref = new Date(referenceDate);
 
   // Today
@@ -155,6 +178,36 @@ export function resolveDate(
     };
   }
 
+  const fuzzyMonthMatch =
+    normalized.match(
+      new RegExp(`^(early|mid|late)\\s+(${MONTH_REGEX})(?:\\s+(\\d{4}))?$`),
+    ) ??
+    normalized.match(
+      new RegExp(`^(beginning|middle|end)\\s+of\\s+(${MONTH_REGEX})(?:\\s+(\\d{4}))?$`),
+    );
+
+  if (fuzzyMonthMatch) {
+    const qualifier = fuzzyMonthMatch[1] as keyof typeof FUZZY_MONTH_DAY | 'end';
+    const monthName = fuzzyMonthMatch[2];
+    const monthIndex = MONTH_NAMES.indexOf(monthName);
+    const explicitYear = fuzzyMonthMatch[3] ? parseInt(fuzzyMonthMatch[3], 10) : null;
+
+    if (monthIndex !== -1) {
+      const day =
+        qualifier === 'end'
+          ? getLastDayOfMonth(resolveMonthYear(ref, monthIndex, getLastDayOfMonth(ref, monthIndex), explicitYear), monthIndex)
+          : FUZZY_MONTH_DAY[qualifier];
+      const year = resolveMonthYear(ref, monthIndex, day, explicitYear);
+      const date = new Date(year, monthIndex, day);
+
+      return {
+        date: setTime(date, defaultHour),
+        expression,
+        confidence: explicitYear ? 0.95 : 0.9,
+      };
+    }
+  }
+
   // ASAP / urgent - today
   if (normalized === 'asap' || normalized === 'urgent' || normalized === 'immediately') {
     return {
@@ -180,6 +233,8 @@ export function extractAndResolveDates(
     /\b(this (?:monday|tuesday|wednesday|thursday|friday|saturday|sunday))\b/gi,
     /\b(tomorrow)\b/gi,
     /\b(end of (?:week|sprint|day|month))\b/gi,
+    new RegExp(`\\b(?:early|mid|late)[-\\s](?:${MONTH_REGEX})(?:\\s+\\d{4})?\\b`, 'gi'),
+    new RegExp(`\\b(?:beginning|middle|end) of (?:${MONTH_REGEX})(?:\\s+\\d{4})?\\b`, 'gi'),
     /\b(next (?:week|standup))\b/gi,
     /\b(in \d+ (?:days?|weeks?))\b/gi,
     /\b(asap|eod|eow|eom)\b/gi,
@@ -226,4 +281,33 @@ function getNextDayOfWeek(date: Date, targetDay: number, excludeToday: boolean):
 
   result.setDate(result.getDate() + daysUntilTarget);
   return result;
+}
+
+function getLastDayOfMonth(yearOrDate: number | Date, monthIndex: number): number {
+  if (yearOrDate instanceof Date) {
+    return new Date(yearOrDate.getFullYear(), monthIndex + 1, 0).getDate();
+  }
+
+  return new Date(yearOrDate, monthIndex + 1, 0).getDate();
+}
+
+function resolveMonthYear(
+  referenceDate: Date,
+  monthIndex: number,
+  day: number,
+  explicitYear: number | null,
+): number {
+  if (explicitYear) {
+    return explicitYear;
+  }
+
+  const candidate = new Date(referenceDate.getFullYear(), monthIndex, day);
+  const referenceDay = new Date(referenceDate);
+  referenceDay.setHours(0, 0, 0, 0);
+
+  if (candidate < referenceDay) {
+    return referenceDate.getFullYear() + 1;
+  }
+
+  return referenceDate.getFullYear();
 }
