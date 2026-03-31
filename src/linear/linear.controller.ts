@@ -6,9 +6,13 @@ import {
   Logger,
   Param,
   Post,
+  Query,
+  Res,
   UseGuards,
 } from '@nestjs/common';
+import type { Response } from 'express';
 import { CurrentUser, InternalAuthGuard, type RequestUser } from '../common';
+import { LinearTokenService } from '../common/services/linear-token.service';
 import { RequirePermissions, Permission } from '../common/guards/permissions.guard';
 import { LinearApiService } from './linear-api.service';
 import { LinearSyncService } from './linear-sync.service';
@@ -35,6 +39,8 @@ import {
  *
  * OAuth endpoints have been moved to the gateway's LinearController.
  */
+const MAX_IMAGE_PROXY_SIZE = 10 * 1024 * 1024;
+
 @Controller('linear')
 @UseGuards(InternalAuthGuard)
 export class LinearController {
@@ -43,6 +49,7 @@ export class LinearController {
   constructor(
     private readonly apiService: LinearApiService,
     private readonly matcherService: LinearUserMatcherService,
+    private readonly linearTokenService: LinearTokenService,
   ) {}
 
   @Get('teams')
@@ -85,6 +92,57 @@ export class LinearController {
     const validated = SetDefaultTeamSchema.parse(input);
     this.logger.log(`Syncing Linear users for org ${user.organizationId}`);
     return this.matcherService.syncAndMatchUsers(user.organizationId, validated.teamId);
+  }
+
+  /** Proxy authenticated image requests to uploads.linear.app */
+  @Get('image-proxy')
+  @RequirePermissions(Permission.INTEGRATION_VIEW)
+  async proxyImage(
+    @CurrentUser() user: RequestUser,
+    @Query('url') url: string,
+    @Res() res: Response,
+  ): Promise<void> {
+    if (!user.organizationId) {
+      throw new BadRequestException('User must be part of an organization');
+    }
+
+    try {
+      const parsed = new URL(url || '');
+      if (parsed.hostname !== 'uploads.linear.app' || parsed.protocol !== 'https:') {
+        throw new BadRequestException('Only uploads.linear.app URLs are allowed');
+      }
+    } catch (error) {
+      if (error instanceof BadRequestException) throw error;
+      throw new BadRequestException('Invalid URL');
+    }
+
+    const { accessToken } = await this.linearTokenService.getValidToken(user.organizationId);
+
+    const upstream = await fetch(url, {
+      headers: { Authorization: `Bearer ${accessToken}` },
+    });
+
+    if (!upstream.ok) {
+      res.status(upstream.status).json({ error: 'Failed to fetch image' });
+      return;
+    }
+
+    const contentLength = Number(upstream.headers.get('content-length') || '0');
+    if (contentLength > MAX_IMAGE_PROXY_SIZE) {
+      res.status(413).json({ error: 'Image too large' });
+      return;
+    }
+
+    const contentType = upstream.headers.get('content-type') ?? 'application/octet-stream';
+    res.setHeader('Content-Type', contentType);
+    res.setHeader('Cache-Control', 'private, max-age=3600');
+
+    const buffer = Buffer.from(await upstream.arrayBuffer());
+    if (buffer.byteLength > MAX_IMAGE_PROXY_SIZE) {
+      res.status(413).json({ error: 'Image too large' });
+      return;
+    }
+    res.send(buffer);
   }
 
   /** Returns team members for the default team (for assignee picker) */
