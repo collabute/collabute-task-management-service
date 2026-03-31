@@ -1,6 +1,6 @@
 import { BadRequestException, Injectable, Logger } from '@nestjs/common';
 import { eq, and } from 'drizzle-orm';
-import { TokenEncryptionService } from '../common';
+import { LinearTokenService } from '../common';
 import {
   DrizzleService,
   linearTeams,
@@ -24,11 +24,8 @@ import {
 
 interface CachedClient {
   accessToken: string;
-  workspaceId: string;
-  tokenExpiresAt: Date | null;
+  connectionId: string;
 }
-
-const TOKEN_EXPIRY_BUFFER_MS = 5 * 60 * 1000;
 
 @Injectable()
 export class LinearApiService {
@@ -38,54 +35,30 @@ export class LinearApiService {
 
   constructor(
     private readonly drizzle: DrizzleService,
-    private readonly tokenEncryption: TokenEncryptionService,
+    private readonly linearToken: LinearTokenService,
   ) {}
 
   private async getClientForOrg(organizationId: string): Promise<CachedClient> {
-    const [workspace] = await this.drizzle.db
-      .select()
-      .from(linearWorkspaces)
-      .where(eq(linearWorkspaces.organizationId, organizationId))
-      .limit(1);
-    if (!workspace) {
-      throw new BadRequestException({
-        code: 'LINEAR_NOT_CONNECTED',
-        message: 'No Linear workspace connected',
-      });
-    }
-    if (!this.isTokenValid(workspace.tokenExpiresAt)) {
-      this.logger.warn(`Linear token expired for org ${organizationId}`);
-      throw new BadRequestException({
-        code: 'LINEAR_RECONNECT_REQUIRED',
-        message: 'Linear access token expired. Please reconnect your Linear workspace.',
-      });
-    }
+    const resolved = await this.linearToken.getValidToken(organizationId);
 
-    // Return cached client only if it matches the current workspace (handles reconnect)
     const cached = this.clients.get(organizationId);
-    if (cached && cached.workspaceId === workspace.id && this.isTokenValid(cached.tokenExpiresAt)) {
+    if (cached && cached.connectionId === resolved.connectionId) {
       return cached;
     }
 
-    const decryptedToken = this.tokenEncryption.decrypt(workspace.accessToken);
     const client: CachedClient = {
-      accessToken: decryptedToken,
-      workspaceId: workspace.id,
-      tokenExpiresAt: workspace.tokenExpiresAt,
+      accessToken: resolved.accessToken,
+      connectionId: resolved.connectionId,
     };
     this.clients.set(organizationId, client);
     return client;
-  }
-
-  private isTokenValid(expiresAt: Date | null): boolean {
-    if (!expiresAt) return true; // No expiry means non-expiring token
-    return expiresAt.getTime() > Date.now() + TOKEN_EXPIRY_BUFFER_MS;
   }
 
   private async executeQuery<T>(
     organizationId: string,
     query: string,
     variables?: Record<string, unknown>,
+    isRetry = false,
   ): Promise<T> {
     const client = await this.getClientForOrg(organizationId);
     const response = await fetch(this.apiUrl, {
@@ -100,10 +73,11 @@ export class LinearApiService {
     if (!response.ok) {
       if (response.status === 401) {
         this.clearCache(organizationId);
-        throw new BadRequestException({
-          code: 'LINEAR_RECONNECT_REQUIRED',
-          message: 'Linear access token is invalid. Please reconnect your Linear workspace.',
-        });
+        if (!isRetry) {
+          await this.forceRefreshToken(organizationId);
+          return this.executeQuery<T>(organizationId, query, variables, true);
+        }
+        throw this.linearToken.buildReconnectException();
       }
       throw new BadRequestException({
         code: 'LINEAR_API_REQUEST_FAILED',
@@ -123,10 +97,11 @@ export class LinearApiService {
       );
       if (isAuthError) {
         this.clearCache(organizationId);
-        throw new BadRequestException({
-          code: 'LINEAR_RECONNECT_REQUIRED',
-          message: 'Linear access token is invalid. Please reconnect your Linear workspace.',
-        });
+        if (!isRetry) {
+          await this.forceRefreshToken(organizationId);
+          return this.executeQuery<T>(organizationId, query, variables, true);
+        }
+        throw this.linearToken.buildReconnectException();
       }
       throw new BadRequestException({
         code: 'LINEAR_API_REQUEST_FAILED',
@@ -141,6 +116,24 @@ export class LinearApiService {
       });
     }
     return data.data;
+  }
+
+  /** Force a token refresh and clear the cached client */
+  private async forceRefreshToken(organizationId: string): Promise<void> {
+    const resolved = await this.linearToken.getValidToken(organizationId);
+
+    // Agent tokens are managed externally; just clear the client cache
+    if (resolved.tokenSource === 'agent') {
+      this.clearCache(organizationId);
+      return;
+    }
+
+    const connection = await this.linearToken.getConnection(organizationId);
+    if (!connection) {
+      throw this.linearToken.buildReconnectException();
+    }
+    await this.linearToken.refreshConnection(connection, organizationId);
+    this.clearCache(organizationId);
   }
 
   async getViewer(organizationId: string): Promise<ViewerQueryResponse> {
@@ -159,8 +152,20 @@ export class LinearApiService {
   }
 
   async syncTeams(organizationId: string): Promise<LinearTeam[]> {
-    const client = await this.getClientForOrg(organizationId);
     const teams = await this.listTeams(organizationId);
+
+    const [workspace] = await this.drizzle.db
+      .select({ id: linearWorkspaces.id })
+      .from(linearWorkspaces)
+      .where(eq(linearWorkspaces.organizationId, organizationId))
+      .limit(1);
+
+    if (!workspace) {
+      throw new BadRequestException({
+        code: 'LINEAR_NOT_CONNECTED',
+        message: 'No Linear workspace connected',
+      });
+    }
 
     for (const team of teams) {
       const [existing] = await this.drizzle.db
@@ -178,7 +183,7 @@ export class LinearApiService {
           linearTeamId: team.id,
           linearTeamName: team.name,
           linearTeamKey: team.key,
-          workspaceId: client.workspaceId,
+          workspaceId: workspace.id,
         });
       }
     }

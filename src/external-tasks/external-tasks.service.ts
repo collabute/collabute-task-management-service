@@ -5,19 +5,17 @@ import {
   Logger,
   NotFoundException,
 } from '@nestjs/common';
-import { ConfigService } from '@nestjs/config';
 import { eq, and, desc, sql, gte, or, isNotNull } from 'drizzle-orm';
 import { DrizzleService } from '../database';
 import {
   externalTasks,
-  linearAgentInstallations,
   taskProviderConnections,
   providerUserMappings,
   type ExternalTask,
   type TaskProviderConnection,
 } from '../database/schema';
 import { TaskProviderFactoryService } from '../providers';
-import { TokenEncryptionService } from '../common';
+import { TokenEncryptionService, LinearTokenService } from '../common';
 import { GatewayMemoryClient } from '../common/clients/gateway-memory.client';
 import { AutoAssignService, type AssigneeSuggestion } from './auto-assign.service';
 import type {
@@ -42,20 +40,7 @@ export interface SyncResult {
   errors: string[];
 }
 
-/** Buffer before actual expiry to avoid race conditions */
-const TOKEN_EXPIRY_BUFFER_MS = 5 * 60 * 1000;
-const LINEAR_TOKEN_URL = 'https://api.linear.app/oauth/token';
-const LINEAR_RECONNECT_REQUIRED_CODE = 'LINEAR_RECONNECT_REQUIRED';
-const LINEAR_AGENT_INSTALL_REQUIRED_CODE = 'LINEAR_AGENT_INSTALL_REQUIRED';
-
-type LinearTokenPolicy = 'agent_first_fallback' | 'workspace_only' | 'agent_only';
-type LinearTokenSource = 'agent' | 'workspace';
-
-interface LinearTokenRefreshResponse {
-  access_token?: string;
-  refresh_token?: string;
-  expires_in?: number;
-}
+import type { LinearTokenSource } from '../common';
 
 @Injectable()
 export class ExternalTasksService {
@@ -65,16 +50,10 @@ export class ExternalTasksService {
     private readonly drizzle: DrizzleService,
     private readonly providerFactory: TaskProviderFactoryService,
     private readonly tokenEncryption: TokenEncryptionService,
+    private readonly linearToken: LinearTokenService,
     private readonly gatewayMemory: GatewayMemoryClient,
     private readonly autoAssignService: AutoAssignService,
-    private readonly configService: ConfigService,
   ) {}
-
-  /** Validate that a stored token has not expired */
-  private isTokenValid(expiresAt: Date | null): boolean {
-    if (!expiresAt) return true; // No expiry means non-expiring token
-    return expiresAt.getTime() > Date.now() + TOKEN_EXPIRY_BUFFER_MS;
-  }
 
   /** Decrypt token, validate expiry, and create an initialized provider */
   private async getProviderForConnection(
@@ -83,12 +62,12 @@ export class ExternalTasksService {
   ) {
     let resolvedConnection = connection;
 
-    if (!this.isTokenValid(connection.tokenExpiresAt)) {
+    if (!this.linearToken.isTokenValid(connection.tokenExpiresAt)) {
       this.logger.warn(
         `Token expired for ${connection.providerType} connection in org ${organizationId}`,
       );
       if (connection.providerType === 'LINEAR') {
-        resolvedConnection = await this.refreshLinearConnection(connection, organizationId);
+        resolvedConnection = await this.linearToken.refreshConnection(connection, organizationId);
       } else {
         throw new BadRequestException(
           `${connection.providerType} access token expired. Please reconnect your workspace.`,
@@ -111,90 +90,6 @@ export class ExternalTasksService {
       resolvedConnection.providerType as TaskProviderType,
       config,
     );
-  }
-
-  private buildReconnectRequiredException(providerType: string) {
-    return new BadRequestException({
-      code: LINEAR_RECONNECT_REQUIRED_CODE,
-      message: `${providerType} access token expired. Please reconnect your workspace.`,
-    });
-  }
-
-  private buildAgentInstallRequiredException() {
-    return new BadRequestException({
-      code: LINEAR_AGENT_INSTALL_REQUIRED_CODE,
-      message:
-        'Linear agent installation is required for this operation. Please install or re-enable the Linear agent.',
-    });
-  }
-
-  private getLinearTokenPolicy(): LinearTokenPolicy {
-    const configured = this.configService.get<string>('LINEAR_TOKEN_POLICY')?.toLowerCase();
-
-    if (
-      configured === 'agent_first_fallback' ||
-      configured === 'workspace_only' ||
-      configured === 'agent_only'
-    ) {
-      return configured;
-    }
-
-    return 'agent_first_fallback';
-  }
-
-  private extractErrorMessage(error: unknown): string {
-    if (error instanceof BadRequestException) {
-      const response = error.getResponse();
-      if (typeof response === 'string') return response;
-      if (response && typeof response === 'object' && 'message' in response) {
-        const message = (response as { message?: unknown }).message;
-        if (typeof message === 'string') return message;
-      }
-    }
-
-    if (error instanceof Error) return error.message;
-
-    return String(error);
-  }
-
-  private isLinearAuthError(error: unknown): boolean {
-    const message = this.extractErrorMessage(error).toLowerCase();
-    return (
-      message.includes('authentication required') ||
-      message.includes('not authenticated') ||
-      message.includes('authentication_error') ||
-      message.includes('unauthorized') ||
-      message.includes('invalid or expired') ||
-      message.includes('access token is invalid') ||
-      message.includes('access token expired')
-    );
-  }
-
-  private isReconnectRequiredError(error: unknown): boolean {
-    if (!(error instanceof BadRequestException)) return false;
-
-    const response = error.getResponse();
-    if (!response || typeof response !== 'object') return false;
-    return (response as { code?: string }).code === LINEAR_RECONNECT_REQUIRED_CODE;
-  }
-
-  private async getActiveLinearAgentToken(organizationId: string): Promise<string | null> {
-    const [installation] = await this.drizzle.db
-      .select({ accessToken: linearAgentInstallations.accessToken })
-      .from(linearAgentInstallations)
-      .where(
-        and(
-          eq(linearAgentInstallations.organizationId, organizationId),
-          eq(linearAgentInstallations.isActive, true),
-        ),
-      )
-      .limit(1);
-
-    if (!installation?.accessToken) {
-      return null;
-    }
-
-    return this.tokenEncryption.decrypt(installation.accessToken);
   }
 
   private async buildLinearProviderFromToken(
@@ -231,23 +126,26 @@ export class ExternalTasksService {
     try {
       return await executeWithConnection(connection);
     } catch (error) {
-      if (this.isReconnectRequiredError(error)) {
+      if (this.linearToken.isReconnectRequiredError(error)) {
         throw error;
       }
-      if (!this.isLinearAuthError(error)) {
+      if (!this.linearToken.isLinearAuthError(error)) {
         throw error;
       }
 
       this.logger.warn(
         `Workspace token auth failed for org ${organizationId}; attempting one refresh retry`,
       );
-      const refreshed = await this.refreshLinearConnection(connection, organizationId);
+      const refreshed = await this.linearToken.refreshConnection(connection, organizationId);
 
       try {
         return await executeWithConnection(refreshed);
       } catch (retryError) {
-        if (this.isReconnectRequiredError(retryError) || this.isLinearAuthError(retryError)) {
-          throw this.buildReconnectRequiredException(connection.providerType);
+        if (
+          this.linearToken.isReconnectRequiredError(retryError) ||
+          this.linearToken.isLinearAuthError(retryError)
+        ) {
+          throw this.linearToken.buildReconnectException();
         }
         throw retryError;
       }
@@ -259,124 +157,35 @@ export class ExternalTasksService {
     connection: TaskProviderConnection,
     operation: (provider: TaskProvider, tokenSource: LinearTokenSource) => Promise<T>,
   ): Promise<T> {
-    const policy = this.getLinearTokenPolicy();
+    const resolved = await this.linearToken.getValidToken(organizationId);
 
-    if (policy !== 'workspace_only') {
-      const agentToken = await this.getActiveLinearAgentToken(organizationId);
-      if (agentToken) {
-        try {
-          const agentProvider = await this.buildLinearProviderFromToken(
-            organizationId,
-            connection,
-            agentToken,
-          );
-          this.logger.debug(
-            `Executing Linear operation using agent token for org ${organizationId}`,
-          );
-          return await operation(agentProvider, 'agent');
-        } catch (error) {
-          if (!this.isLinearAuthError(error)) {
-            throw error;
-          }
-
-          if (policy === 'agent_only') {
-            throw this.buildAgentInstallRequiredException();
-          }
-
-          this.logger.warn(
-            `Agent token auth failed for org ${organizationId}; falling back to workspace token`,
-          );
+    if (resolved.tokenSource === 'agent') {
+      try {
+        const agentProvider = await this.buildLinearProviderFromToken(
+          organizationId,
+          connection,
+          resolved.accessToken,
+        );
+        this.logger.debug(
+          `Executing Linear operation using agent token for org ${organizationId}`,
+        );
+        return await operation(agentProvider, 'agent');
+      } catch (error) {
+        if (!this.linearToken.isLinearAuthError(error)) {
+          throw error;
         }
-      } else if (policy === 'agent_only') {
-        throw this.buildAgentInstallRequiredException();
+        if (resolved.tokenPolicy === 'agent_only') {
+          throw this.linearToken.buildAgentInstallException();
+        }
+        this.logger.warn(
+          `Agent token auth failed for org ${organizationId}; falling back to workspace token`,
+        );
       }
     }
 
     return this.runWorkspaceLinearOperationWithRetry(organizationId, connection, (provider) =>
       operation(provider, 'workspace'),
     );
-  }
-
-  private async refreshLinearConnection(
-    connection: TaskProviderConnection,
-    organizationId: string,
-  ): Promise<TaskProviderConnection> {
-    if (!connection.refreshToken) {
-      throw this.buildReconnectRequiredException(connection.providerType);
-    }
-
-    const clientId = this.configService.get<string>('LINEAR_CLIENT_ID');
-    const clientSecret = this.configService.get<string>('LINEAR_CLIENT_SECRET');
-    if (!clientId || !clientSecret) {
-      this.logger.error(
-        `Missing LINEAR_CLIENT_ID/LINEAR_CLIENT_SECRET; cannot refresh token for org ${organizationId}`,
-      );
-      throw this.buildReconnectRequiredException(connection.providerType);
-    }
-
-    try {
-      const decryptedRefreshToken = this.tokenEncryption.decrypt(connection.refreshToken);
-
-      const response = await fetch(LINEAR_TOKEN_URL, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-        body: new URLSearchParams({
-          client_id: clientId,
-          client_secret: clientSecret,
-          grant_type: 'refresh_token',
-          refresh_token: decryptedRefreshToken,
-        }),
-      });
-
-      if (!response.ok) {
-        const errorBody = await response.text().catch(() => '');
-        this.logger.warn(
-          `Linear token refresh failed for org ${organizationId}: ${response.status} ${errorBody}`,
-        );
-        throw this.buildReconnectRequiredException(connection.providerType);
-      }
-
-      const tokenData = (await response.json()) as LinearTokenRefreshResponse;
-      if (!tokenData.access_token) {
-        this.logger.warn(`Linear token refresh returned no access token for org ${organizationId}`);
-        throw this.buildReconnectRequiredException(connection.providerType);
-      }
-
-      const encryptedAccessToken = this.tokenEncryption.encrypt(tokenData.access_token);
-      const encryptedRefreshToken = tokenData.refresh_token
-        ? this.tokenEncryption.encrypt(tokenData.refresh_token)
-        : connection.refreshToken;
-      const tokenExpiresAt = tokenData.expires_in
-        ? new Date(Date.now() + tokenData.expires_in * 1000)
-        : null;
-
-      const [updatedConnection] = await this.drizzle.db
-        .update(taskProviderConnections)
-        .set({
-          accessToken: encryptedAccessToken,
-          refreshToken: encryptedRefreshToken,
-          tokenExpiresAt,
-        })
-        .where(eq(taskProviderConnections.id, connection.id))
-        .returning();
-
-      if (!updatedConnection) {
-        throw this.buildReconnectRequiredException(connection.providerType);
-      }
-
-      this.logger.log(`Refreshed Linear access token for org ${organizationId}`);
-      return updatedConnection;
-    } catch (error) {
-      if (error instanceof BadRequestException) {
-        throw error;
-      }
-      this.logger.error(
-        `Failed to refresh Linear token for org ${organizationId}: ${
-          error instanceof Error ? error.message : String(error)
-        }`,
-      );
-      throw this.buildReconnectRequiredException(connection.providerType);
-    }
   }
 
   /**
@@ -1103,8 +912,8 @@ export class ExternalTasksService {
       const provider = await this.getProviderForConnection(connection, organizationId);
       return await provider.getUsers(projectId);
     } catch (error) {
-      if (this.isReconnectRequiredError(error) || this.isLinearAuthError(error)) {
-        throw this.buildReconnectRequiredException(providerType);
+      if (this.linearToken.isReconnectRequiredError(error) || this.linearToken.isLinearAuthError(error)) {
+        throw this.linearToken.buildReconnectException();
       }
       this.logger.error(`Failed to get team members: ${error}`);
       throw error;
@@ -1128,7 +937,7 @@ export class ExternalTasksService {
     const [teamMembers, graphResponse] = await Promise.all([
       this.getTeamMembers(organizationId, task.providerType as TaskProviderType).catch((error) => {
         // Re-throw auth/expiry errors so the client sees them
-        if (error instanceof BadRequestException || this.isLinearAuthError(error)) throw error;
+        if (error instanceof BadRequestException || this.linearToken.isLinearAuthError(error)) throw error;
         this.logger.error(`Failed to get team members for auto-assign: ${error}`);
         return [] as Awaited<ReturnType<typeof this.getTeamMembers>>;
       }),
