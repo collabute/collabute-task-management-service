@@ -698,8 +698,8 @@ export class WebhookService {
   private verifyJiraBearerToken(authorization: string): void {
     const clientSecret = this.configService.get<string>('JIRA_CLIENT_SECRET');
     if (!clientSecret) {
-      this.logger.debug('JIRA_CLIENT_SECRET not configured, skipping bearer token verification');
-      return;
+      this.logger.error('JIRA_CLIENT_SECRET not configured - cannot verify webhook JWT');
+      throw new BadRequestException('Webhook verification not configured');
     }
 
     const token = authorization.replace(/^Bearer\s+/i, '');
