@@ -1,5 +1,5 @@
 import { BadRequestException, Injectable, Logger } from '@nestjs/common';
-import { eq } from 'drizzle-orm';
+import { and, eq, inArray } from 'drizzle-orm';
 import {
   DrizzleService,
   externalTaskComments,
@@ -212,27 +212,34 @@ export class LinearSyncService {
    * Called when Linear workspace is disconnected from the gateway.
    */
   async cleanupOrganizationData(organizationId: string): Promise<void> {
-    // Find all external tasks for this org to cascade-delete comments
+    // Find Linear tasks for this org to cascade-delete comments
     const orgTasks = await this.drizzle.db
       .select({ id: externalTasks.id })
       .from(externalTasks)
-      .where(eq(externalTasks.organizationId, organizationId));
+      .where(
+        and(
+          eq(externalTasks.organizationId, organizationId),
+          eq(externalTasks.providerType, 'LINEAR'),
+        ),
+      );
 
     const taskIds = orgTasks.map((t) => t.id);
 
     if (taskIds.length > 0) {
-      // Delete comments for each task
-      for (const taskId of taskIds) {
-        await this.drizzle.db
-          .delete(externalTaskComments)
-          .where(eq(externalTaskComments.externalTaskId, taskId));
-      }
+      await this.drizzle.db
+        .delete(externalTaskComments)
+        .where(inArray(externalTaskComments.externalTaskId, taskIds));
     }
 
-    // Delete external tasks
+    // Delete Linear external tasks only
     await this.drizzle.db
       .delete(externalTasks)
-      .where(eq(externalTasks.organizationId, organizationId));
+      .where(
+        and(
+          eq(externalTasks.organizationId, organizationId),
+          eq(externalTasks.providerType, 'LINEAR'),
+        ),
+      );
 
     // Clear in-memory Linear API client cache so reconnect uses the new token
     this.linearApi.clearCache(organizationId);
