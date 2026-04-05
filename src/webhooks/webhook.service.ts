@@ -1,5 +1,6 @@
 import { Injectable, Logger, BadRequestException } from '@nestjs/common';
-import { createHmac } from 'crypto';
+import { ConfigService } from '@nestjs/config';
+import { createHmac, timingSafeEqual } from 'crypto';
 import { eq, and } from 'drizzle-orm';
 import { DrizzleService } from '../database';
 import {
@@ -14,6 +15,10 @@ import {
   mapStatusFromLinear,
   mapPriorityFromLinear,
 } from '../providers/linear/linear-status-mapper';
+import {
+  mapStatusFromJira,
+  mapPriorityFromJira,
+} from '../providers/jira/jira-status-mapper';
 
 interface LinearWebhookPayload {
   action: string;
@@ -37,6 +42,7 @@ export class WebhookService {
     private readonly drizzle: DrizzleService,
     private readonly externalTasksService: ExternalTasksService,
     private readonly inngestService: InngestService,
+    private readonly configService: ConfigService,
   ) {}
 
   /**
@@ -436,6 +442,310 @@ export class WebhookService {
     }
   }
 
+  // ============ Jira Webhook Processing ============
+
+  async processJiraWebhook(
+    rawBody: string,
+    signature: string,
+    authorization: string,
+    payload: {
+      webhookEvent: string;
+      timestamp: number;
+      issue?: { id: string; key: string; self: string; fields: Record<string, unknown> };
+      comment?: Record<string, unknown>;
+      changelog?: { items: Array<{ field: string; from: string | null; fromString: string | null; to: string | null; toString: string | null }> };
+    },
+  ): Promise<{ processed: boolean; eventType: string }> {
+    this.logger.log(`Received Jira webhook: ${payload.webhookEvent}`);
+
+    const connection = await this.findJiraConnection(payload);
+    if (!connection) {
+      this.logger.warn('No matching Jira connection found for webhook');
+      return { processed: false, eventType: payload.webhookEvent };
+    }
+
+    // Verify webhook authenticity:
+    // 1. Admin webhooks use X-Hub-Signature (HMAC with configured secret)
+    // 2. Dynamic webhooks (OAuth 2.0) use Authorization header with JWT signed by client secret
+    if (connection.webhookSecret && signature) {
+      const isValid = this.verifyJiraSignature(rawBody, signature, connection.webhookSecret);
+      if (!isValid) {
+        throw new BadRequestException('Invalid Jira webhook signature');
+      }
+    } else if (authorization) {
+      this.verifyJiraBearerToken(authorization);
+    } else {
+      this.logger.warn('Jira webhook received with no authentication headers');
+      throw new BadRequestException('Missing webhook authentication');
+    }
+
+    const event = payload.webhookEvent;
+
+    if (event.startsWith('jira:issue_')) {
+      await this.handleJiraIssueEvent(connection, payload);
+    } else if (event.startsWith('comment_')) {
+      await this.handleJiraCommentEvent(connection, payload);
+    } else {
+      this.logger.debug(`Unhandled Jira event: ${event}`);
+    }
+
+    return { processed: true, eventType: event };
+  }
+
+  private async handleJiraIssueEvent(
+    connection: ConnectionRecord,
+    payload: {
+      webhookEvent: string;
+      issue?: { id: string; key: string; self: string; fields: Record<string, unknown> };
+      changelog?: { items: Array<{ field: string; from: string | null; fromString: string | null; to: string | null; toString: string | null }> };
+    },
+  ): Promise<void> {
+    const issue = payload.issue;
+    if (!issue) return;
+
+    const event = payload.webhookEvent;
+
+    if (event === 'jira:issue_created') {
+      await this.handleJiraIssueCreated(connection, issue);
+    } else if (event === 'jira:issue_updated') {
+      await this.handleJiraIssueUpdated(connection, issue);
+    } else if (event === 'jira:issue_deleted') {
+      await this.handleJiraIssueDeleted(connection, issue.id);
+    }
+
+    // Trigger debounced sync for backfill
+    if (event === 'jira:issue_created' || event === 'jira:issue_updated') {
+      await this.inngestService.emitExternalTaskSyncDebounced({
+        organizationId: connection.organizationId,
+        providerType: 'JIRA',
+        fullSync: false,
+      });
+    }
+  }
+
+  private async handleJiraIssueCreated(
+    connection: ConnectionRecord,
+    issue: { id: string; key: string; self: string; fields: Record<string, unknown> },
+  ): Promise<void> {
+    const existing = await this.externalTasksService.getTaskByExternalId(connection.id, issue.id);
+
+    if (existing) {
+      this.logger.debug(`Jira issue ${issue.key} already cached, updating`);
+      await this.updateCachedJiraTask(existing.id, issue);
+      return;
+    }
+
+    const fields = issue.fields;
+    const status = fields.status as { name: string; statusCategory?: { key: string } } | undefined;
+    const priority = fields.priority as { name: string } | undefined;
+    const assignee = fields.assignee as { accountId: string } | null | undefined;
+
+    await this.drizzle.db.insert(externalTasks).values({
+      providerType: 'JIRA',
+      connectionId: connection.id,
+      externalId: issue.id,
+      externalKey: issue.key,
+      externalUrl: issue.self.replace('/rest/api/3/issue/', '/browse/').replace(/\/\d+$/, `/${issue.key}`),
+      title: fields.summary as string,
+      description: typeof fields.description === 'string' ? fields.description : null,
+      status: mapStatusFromJira(status?.name ?? 'To Do', status?.statusCategory?.key),
+      priority: priority ? mapPriorityFromJira(priority.name) : 'NONE',
+      assigneeExternalId: assignee?.accountId ?? null,
+      dueDate: fields.duedate ? new Date(fields.duedate as string) : null,
+      externalCreatedAt: new Date(fields.created as string),
+      externalUpdatedAt: new Date(fields.updated as string),
+      lastSyncedAt: new Date(),
+      organizationId: connection.organizationId,
+      providerMetadata: {
+        statusCategoryKey: status?.statusCategory?.key,
+      },
+    });
+
+    this.logger.log(`Cached new Jira issue: ${issue.key}`);
+  }
+
+  private async handleJiraIssueUpdated(
+    connection: ConnectionRecord,
+    issue: { id: string; key: string; self: string; fields: Record<string, unknown> },
+  ): Promise<void> {
+    const existing = await this.externalTasksService.getTaskByExternalId(connection.id, issue.id);
+
+    if (!existing) {
+      await this.handleJiraIssueCreated(connection, issue);
+      return;
+    }
+
+    await this.updateCachedJiraTask(existing.id, issue);
+    this.logger.log(`Updated cached Jira issue: ${issue.key}`);
+  }
+
+  private async handleJiraIssueDeleted(
+    connection: ConnectionRecord,
+    externalId: string,
+  ): Promise<void> {
+    const existing = await this.externalTasksService.getTaskByExternalId(connection.id, externalId);
+    if (!existing) return;
+
+    await this.drizzle.db
+      .update(externalTasks)
+      .set({
+        status: 'CANCELLED',
+        lastSyncedAt: new Date(),
+        syncVersion: existing.syncVersion + 1,
+      })
+      .where(eq(externalTasks.id, existing.id));
+
+    this.logger.log(`Marked Jira issue as deleted: ${existing.externalKey}`);
+  }
+
+  private async handleJiraCommentEvent(
+    connection: ConnectionRecord,
+    payload: {
+      webhookEvent: string;
+      issue?: { id: string; key: string; self: string; fields: Record<string, unknown> };
+      comment?: Record<string, unknown>;
+    },
+  ): Promise<void> {
+    const commentData = payload.comment;
+    const issueData = payload.issue;
+    if (!commentData || !issueData) return;
+
+    const event = payload.webhookEvent;
+
+    if (event === 'comment_created') {
+      const task = await this.externalTasksService.getTaskByExternalId(connection.id, issueData.id);
+      if (!task) return;
+
+      const author = commentData.author as { accountId?: string; displayName?: string } | undefined;
+
+      await this.drizzle.db.insert(externalTaskComments).values({
+        externalId: commentData.id as string,
+        externalTaskId: task.id,
+        externalUserId: author?.accountId ?? null,
+        externalUserName: author?.displayName ?? null,
+        body: typeof commentData.body === 'string' ? commentData.body : JSON.stringify(commentData.body),
+        externalCreatedAt: commentData.created ? new Date(commentData.created as string) : null,
+        externalUpdatedAt: commentData.updated ? new Date(commentData.updated as string) : null,
+      });
+
+      this.logger.log(`Cached Jira comment on ${task.externalKey}`);
+    } else if (event === 'comment_updated') {
+      await this.drizzle.db
+        .update(externalTaskComments)
+        .set({
+          body: typeof commentData.body === 'string' ? commentData.body : JSON.stringify(commentData.body),
+          externalUpdatedAt: commentData.updated ? new Date(commentData.updated as string) : null,
+          lastSyncedAt: new Date(),
+        })
+        .where(eq(externalTaskComments.externalId, commentData.id as string));
+    } else if (event === 'comment_deleted') {
+      await this.drizzle.db
+        .delete(externalTaskComments)
+        .where(eq(externalTaskComments.externalId, commentData.id as string));
+    }
+  }
+
+  private async findJiraConnection(payload: {
+    webhookEvent: string;
+    issue?: { self: string };
+  }) {
+    // Extract cloudId from issue self URL: https://api.atlassian.com/ex/jira/{cloudId}/rest/api/3/issue/...
+    // or from on-premise: https://{site}.atlassian.net/rest/api/3/issue/...
+    if (payload.issue?.self) {
+      const cloudIdMatch = payload.issue.self.match(/\/ex\/jira\/([^/]+)\//);
+      if (cloudIdMatch) {
+        const cloudId = cloudIdMatch[1];
+        const [conn] = await this.drizzle.db
+          .select()
+          .from(taskProviderConnections)
+          .where(
+            and(
+              eq(taskProviderConnections.providerType, 'JIRA'),
+              eq(taskProviderConnections.providerWorkspaceId, cloudId),
+            ),
+          )
+          .limit(1);
+        if (conn) return conn;
+      }
+    }
+
+    // Fallback: if only one Jira connection exists, use it
+    const connections = await this.drizzle.db
+      .select()
+      .from(taskProviderConnections)
+      .where(eq(taskProviderConnections.providerType, 'JIRA'))
+      .limit(2);
+
+    if (connections.length === 1) return connections[0];
+
+    this.logger.warn('Cannot determine Jira connection from webhook payload');
+    return null;
+  }
+
+  private verifyJiraSignature(rawBody: string, signature: string, secret: string): boolean {
+    const hmac = createHmac('sha256', secret);
+    hmac.update(rawBody);
+    const expected = hmac.digest('hex');
+    if (signature.length !== expected.length) return false;
+    return timingSafeEqual(Buffer.from(signature), Buffer.from(expected));
+  }
+
+  /**
+   * Verify JWT bearer token from Jira dynamic webhooks (OAuth 2.0 apps).
+   * The token is signed with the app's client secret.
+   * We verify the signature using HMAC-SHA256 (Atlassian's default for OAuth 2.0 webhooks).
+   */
+  private verifyJiraBearerToken(authorization: string): void {
+    const clientSecret = this.configService.get<string>('JIRA_CLIENT_SECRET');
+    if (!clientSecret) {
+      this.logger.debug('JIRA_CLIENT_SECRET not configured, skipping bearer token verification');
+      return;
+    }
+
+    const token = authorization.replace(/^Bearer\s+/i, '');
+    if (!token) return;
+
+    // JWT structure: header.payload.signature (base64url encoded)
+    const parts = token.split('.');
+    if (parts.length !== 3) {
+      throw new BadRequestException('Invalid Jira webhook JWT format');
+    }
+
+    const [header, payload, sig] = parts;
+    const signatureInput = `${header}.${payload}`;
+    const expectedSig = createHmac('sha256', clientSecret)
+      .update(signatureInput)
+      .digest('base64url');
+
+    if (sig.length !== expectedSig.length || !timingSafeEqual(Buffer.from(sig), Buffer.from(expectedSig))) {
+      throw new BadRequestException('Invalid Jira webhook JWT signature');
+    }
+  }
+
+  private async updateCachedJiraTask(
+    taskId: string,
+    issue: { id: string; key: string; fields: Record<string, unknown> },
+  ): Promise<void> {
+    const fields = issue.fields;
+    const status = fields.status as { name: string; statusCategory?: { key: string } } | undefined;
+    const priority = fields.priority as { name: string } | undefined;
+    const assignee = fields.assignee as { accountId: string } | null | undefined;
+
+    await this.drizzle.db
+      .update(externalTasks)
+      .set({
+        title: fields.summary as string,
+        description: typeof fields.description === 'string' ? fields.description : null,
+        status: mapStatusFromJira(status?.name ?? 'To Do', status?.statusCategory?.key),
+        priority: priority ? mapPriorityFromJira(priority.name) : 'NONE',
+        assigneeExternalId: assignee?.accountId ?? null,
+        dueDate: fields.duedate ? new Date(fields.duedate as string) : null,
+        externalUpdatedAt: new Date(fields.updated as string),
+        lastSyncedAt: new Date(),
+      })
+      .where(eq(externalTasks.id, taskId));
+  }
+
   // ============ Helpers ============
 
   private async findLinearConnection(payload: LinearWebhookPayload) {
@@ -465,7 +775,8 @@ export class WebhookService {
     const hmac = createHmac('sha256', secret);
     hmac.update(rawBody);
     const expected = hmac.digest('hex');
-    return signature === expected;
+    if (signature.length !== expected.length) return false;
+    return timingSafeEqual(Buffer.from(signature), Buffer.from(expected));
   }
 
   private async updateCachedTask(
