@@ -669,15 +669,6 @@ export class WebhookService {
       }
     }
 
-    // Fallback: if only one Jira connection exists, use it
-    const connections = await this.drizzle.db
-      .select()
-      .from(taskProviderConnections)
-      .where(eq(taskProviderConnections.providerType, 'JIRA'))
-      .limit(2);
-
-    if (connections.length === 1) return connections[0];
-
     this.logger.warn('Cannot determine Jira connection from webhook payload');
     return null;
   }
