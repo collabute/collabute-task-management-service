@@ -532,7 +532,7 @@ export class WebhookService {
 
     if (existing) {
       this.logger.debug(`Jira issue ${issue.key} already cached, updating`);
-      await this.updateCachedJiraTask(existing.id, issue);
+      await this.updateCachedJiraTask(existing.id, issue, existing.syncVersion);
       return;
     }
 
@@ -576,7 +576,7 @@ export class WebhookService {
       return;
     }
 
-    await this.updateCachedJiraTask(existing.id, issue);
+    await this.updateCachedJiraTask(existing.id, issue, existing.syncVersion);
     this.logger.log(`Updated cached Jira issue: ${issue.key}`);
   }
 
@@ -717,6 +717,7 @@ export class WebhookService {
   private async updateCachedJiraTask(
     taskId: string,
     issue: { id: string; key: string; fields: Record<string, unknown> },
+    currentSyncVersion: number,
   ): Promise<void> {
     const fields = issue.fields;
     const status = fields.status as { name: string; statusCategory?: { key: string } } | undefined;
@@ -734,6 +735,7 @@ export class WebhookService {
         dueDate: fields.duedate ? new Date(fields.duedate as string) : null,
         externalUpdatedAt: new Date(fields.updated as string),
         lastSyncedAt: new Date(),
+        syncVersion: currentSyncVersion + 1,
       })
       .where(eq(externalTasks.id, taskId));
   }
