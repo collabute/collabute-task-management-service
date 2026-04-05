@@ -8,6 +8,7 @@ import {
   externalTasks,
   externalTaskComments,
   providerUserMappings,
+  jiraSites,
 } from '../database/schema';
 import { ExternalTasksService } from '../external-tasks';
 import { InngestService } from '../inngest';
@@ -545,7 +546,7 @@ export class WebhookService {
       connectionId: connection.id,
       externalId: issue.id,
       externalKey: issue.key,
-      externalUrl: issue.self.replace('/rest/api/3/issue/', '/browse/').replace(/\/\d+$/, `/${issue.key}`),
+      externalUrl: await this.buildJiraIssueUrl(connection.organizationId, issue.key),
       title: fields.summary as string,
       description: typeof fields.description === 'string' ? fields.description : null,
       status: mapStatusFromJira(status?.name ?? 'To Do', status?.statusCategory?.key),
@@ -735,6 +736,19 @@ export class WebhookService {
         lastSyncedAt: new Date(),
       })
       .where(eq(externalTasks.id, taskId));
+  }
+
+  private async buildJiraIssueUrl(organizationId: string, issueKey: string): Promise<string> {
+    const [site] = await this.drizzle.db
+      .select({ siteUrl: jiraSites.jiraSiteUrl })
+      .from(jiraSites)
+      .where(eq(jiraSites.organizationId, organizationId))
+      .limit(1);
+
+    if (site?.siteUrl) {
+      return `${site.siteUrl}/browse/${issueKey}`;
+    }
+    return `https://jira.atlassian.com/browse/${issueKey}`;
   }
 
   // ============ Helpers ============
