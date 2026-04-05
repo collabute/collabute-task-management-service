@@ -20,18 +20,8 @@ import {
   mapStatusFromJira,
   mapPriorityFromJira,
 } from '../providers/jira/jira-status-mapper';
-
-interface LinearWebhookPayload {
-  action: string;
-  type: string;
-  data: Record<string, unknown>;
-  createdAt: string;
-  organizationId?: string;
-  webhookId?: string;
-  // For OAuth events
-  userId?: string;
-  appUserId?: string;
-}
+import type { LinearWebhookPayload } from '../linear/linear.types';
+import type { JiraWebhookPayload } from '../jira/jira.types';
 
 type ConnectionRecord = typeof taskProviderConnections.$inferSelect;
 
@@ -449,13 +439,7 @@ export class WebhookService {
     rawBody: string,
     signature: string,
     authorization: string,
-    payload: {
-      webhookEvent: string;
-      timestamp: number;
-      issue?: { id: string; key: string; self: string; fields: Record<string, unknown> };
-      comment?: Record<string, unknown>;
-      changelog?: { items: Array<{ field: string; from: string | null; fromString: string | null; to: string | null; toString: string | null }> };
-    },
+    payload: JiraWebhookPayload,
   ): Promise<{ processed: boolean; eventType: string }> {
     this.logger.log(`Received Jira webhook: ${payload.webhookEvent}`);
 
@@ -495,11 +479,7 @@ export class WebhookService {
 
   private async handleJiraIssueEvent(
     connection: ConnectionRecord,
-    payload: {
-      webhookEvent: string;
-      issue?: { id: string; key: string; self: string; fields: Record<string, unknown> };
-      changelog?: { items: Array<{ field: string; from: string | null; fromString: string | null; to: string | null; toString: string | null }> };
-    },
+    payload: JiraWebhookPayload,
   ): Promise<void> {
     const issue = payload.issue;
     if (!issue) return;
@@ -601,11 +581,7 @@ export class WebhookService {
 
   private async handleJiraCommentEvent(
     connection: ConnectionRecord,
-    payload: {
-      webhookEvent: string;
-      issue?: { id: string; key: string; self: string; fields: Record<string, unknown> };
-      comment?: Record<string, unknown>;
-    },
+    payload: JiraWebhookPayload,
   ): Promise<void> {
     const commentData = payload.comment;
     const issueData = payload.issue;
@@ -646,10 +622,7 @@ export class WebhookService {
     }
   }
 
-  private async findJiraConnection(payload: {
-    webhookEvent: string;
-    issue?: { self: string };
-  }) {
+  private async findJiraConnection(payload: JiraWebhookPayload) {
     // Extract cloudId from issue self URL: https://api.atlassian.com/ex/jira/{cloudId}/rest/api/3/issue/...
     // or from on-premise: https://{site}.atlassian.net/rest/api/3/issue/...
     if (payload.issue?.self) {

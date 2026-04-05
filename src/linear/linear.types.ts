@@ -1,5 +1,18 @@
 import { z } from 'zod';
 
+// Webhook Payload
+export interface LinearWebhookPayload {
+  action: string;
+  type: string;
+  data: Record<string, unknown>;
+  createdAt: string;
+  organizationId?: string;
+  webhookId?: string;
+  // For OAuth events
+  userId?: string;
+  appUserId?: string;
+}
+
 // OAuth Schemas
 export const LinearOAuthCallbackSchema = z.object({
   code: z.string(),
