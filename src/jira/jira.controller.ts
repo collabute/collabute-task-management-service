@@ -88,6 +88,7 @@ export class JiraController {
   }
 
   @Get('members')
+  @RequirePermissions(Permission.INTEGRATION_VIEW)
   async getProjectMembers(@CurrentUser() user: RequestUser): Promise<JiraUser[]> {
     if (!user.organizationId) {
       throw new BadRequestException({

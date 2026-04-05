@@ -446,7 +446,7 @@ export class WebhookService {
     const connection = await this.findJiraConnection(payload);
     if (!connection) {
       this.logger.warn('No matching Jira connection found for webhook');
-      return { processed: false, eventType: payload.webhookEvent };
+      throw new BadRequestException('No matching Jira connection');
     }
 
     // Verify webhook authenticity:
@@ -668,7 +668,9 @@ export class WebhookService {
     }
 
     const token = authorization.replace(/^Bearer\s+/i, '');
-    if (!token) return;
+    if (!token) {
+      throw new BadRequestException('Missing bearer token');
+    }
 
     // JWT structure: header.payload.signature (base64url encoded)
     const parts = token.split('.');
