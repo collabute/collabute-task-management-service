@@ -78,8 +78,9 @@ interface JiraUser {
 interface JiraSearchResponse {
   issues: JiraIssue[];
   total: number;
-  startAt: number;
   maxResults: number;
+  nextPageToken?: string;
+  isLast?: boolean;
 }
 
 interface JiraError {
@@ -395,15 +396,14 @@ export class JiraTaskProvider implements TaskProvider {
 
     const jql = jqlParts.length > 0 ? jqlParts.join(' AND ') : 'ORDER BY updated DESC';
     const maxResults = options.limit ?? 50;
-    const startAt = options.cursor ? parseInt(options.cursor, 10) : 0;
 
     const data = await this.request<JiraSearchResponse>(
       'POST',
       '/search/jql',
       {
         jql: jqlParts.length > 0 ? `${jql} ORDER BY updated DESC` : jql,
-        startAt,
         maxResults,
+        ...(options.cursor && { nextPageToken: options.cursor }),
         fields: [
           'summary', 'description', 'status', 'priority',
           'assignee', 'reporter', 'duedate', 'created', 'updated', 'issuetype',
@@ -418,13 +418,12 @@ export class JiraTaskProvider implements TaskProvider {
       ? items.filter((t) => options.statuses!.includes(t.status))
       : items;
 
-    const nextStartAt = startAt + data.issues.length;
-    const hasMore = nextStartAt < data.total;
+    const hasMore = !data.isLast && !!data.nextPageToken;
 
     return {
       items: filtered,
       hasMore,
-      cursor: hasMore ? String(nextStartAt) : undefined,
+      cursor: hasMore ? data.nextPageToken : undefined,
       total: data.total,
     };
   }
