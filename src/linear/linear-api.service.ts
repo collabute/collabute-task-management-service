@@ -1,4 +1,5 @@
 import { BadRequestException, Injectable, Logger } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import { eq, and } from 'drizzle-orm';
 import { LinearTokenService } from '../common';
 import {
@@ -36,6 +37,7 @@ export class LinearApiService {
   constructor(
     private readonly drizzle: DrizzleService,
     private readonly linearToken: LinearTokenService,
+    private readonly configService: ConfigService,
   ) {}
 
   private async getClientForOrg(organizationId: string): Promise<CachedClient> {
@@ -520,5 +522,24 @@ export class LinearApiService {
       );
 
     this.logger.log(`Set default Linear team to ${teamName} for org ${organizationId}`);
+
+    // Notify gateway to re-scope webhook to the new team
+    this.notifyWebhookScopeUpdate(organizationId, teamId);
+  }
+
+  private notifyWebhookScopeUpdate(organizationId: string, teamId: string): void {
+    const gatewayUrl = this.configService.get<string>('API_GATEWAY_URL') ?? 'http://localhost:8080';
+    const internalKey = this.configService.get<string>('INTERNAL_SERVICE_KEY');
+
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (internalKey) headers['x-internal-key'] = internalKey;
+
+    fetch(`${gatewayUrl}/internal/linear/webhook/update-scope`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ organizationId, teamId }),
+    }).catch((error) => {
+      this.logger.warn(`Failed to notify gateway of webhook scope update: ${error instanceof Error ? error.message : String(error)}`);
+    });
   }
 }

@@ -1,6 +1,6 @@
 import { Injectable, Logger, OnModuleDestroy } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { generateText, createGateway, Output } from 'ai';
+import { generateText, streamText, createGateway, Output, stepCountIs, type ModelMessage } from 'ai';
 import { withTracing } from '@posthog/ai';
 import { PostHog } from 'posthog-node';
 import type { ZodSchema } from 'zod';
@@ -11,6 +11,31 @@ export interface ChatCompletionRequest {
   temperature?: number;
   maxOutputTokens?: number;
   analytics?: LlmAnalyticsContext;
+}
+
+export interface ToolDefinition {
+  description: string;
+  inputSchema: import('zod').ZodType;
+  execute: (args: unknown) => Promise<unknown>;
+}
+
+export interface ChatWithToolsRequest extends ChatCompletionRequest {
+  system?: string;
+  tools: Record<string, ToolDefinition>;
+  maxSteps?: number;
+  onFinish?: (event: {
+    text: string;
+    finishReason: string;
+    response: { messages: Array<{ role: string; content: unknown }> };
+  }) => void | Promise<void>;
+}
+
+export interface StreamEvent {
+  type: 'chunk' | 'done' | 'error' | 'tool_call' | 'tool_result' | 'step';
+  content?: string;
+  error?: string;
+  toolCall?: { id: string; name: string; arguments: Record<string, unknown> };
+  toolResult?: { id: string; name?: string; result: unknown };
 }
 
 export interface LlmAnalyticsContext {
@@ -133,6 +158,93 @@ export class VercelAiService implements OnModuleDestroy {
     });
 
     return text;
+  }
+
+  /**
+   * Stream chat with tool calling via SSE.
+   * Yields StreamEvent objects matching the desktop's ChatStreamEvent shape.
+   */
+  async *streamChatWithTools(request: ChatWithToolsRequest): AsyncGenerator<StreamEvent> {
+    if (!this.gateway) {
+      yield { type: 'error', error: 'AI Gateway not configured' };
+      return;
+    }
+
+    this.logger.debug(
+      `Streaming chat with tools: model=${request.model}, tools=${Object.keys(request.tools).join(', ')}`,
+    );
+
+    const model = this.getLanguageModel(request.model, request.analytics);
+
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const aiTools: Record<string, any> = {};
+    for (const [name, def] of Object.entries(request.tools)) {
+      aiTools[name] = {
+        description: def.description,
+        inputSchema: def.inputSchema,
+        execute: async (args: unknown) => {
+          this.logger.debug(`Executing tool: ${name}`);
+          return def.execute(args);
+        },
+      };
+    }
+
+    try {
+      const result = streamText({
+        model,
+        messages: request.messages as ModelMessage[],
+        system: request.system,
+        tools: aiTools,
+        stopWhen: stepCountIs(request.maxSteps ?? 3),
+        onFinish: request.onFinish,
+      });
+
+      // Consume the stream to ensure onFinish fires even if client disconnects
+      result.consumeStream();
+
+      for await (const part of result.fullStream) {
+        switch (part.type) {
+          case 'text-delta':
+            if (part.text) yield { type: 'chunk', content: part.text };
+            break;
+          case 'tool-call':
+            yield {
+              type: 'tool_call',
+              toolCall: {
+                id: part.toolCallId,
+                name: part.toolName,
+                arguments: (part.input as Record<string, unknown>) ?? {},
+              },
+            };
+            break;
+          case 'tool-result':
+            yield {
+              type: 'tool_result',
+              toolResult: { id: part.toolCallId, name: part.toolName, result: part.output },
+            };
+            break;
+          case 'tool-error':
+            this.logger.error(`Tool error: ${part.toolName} - ${String(part.error)}`);
+            yield {
+              type: 'tool_result',
+              toolResult: {
+                id: part.toolCallId,
+                name: part.toolName,
+                result: { error: String(part.error) },
+              },
+            };
+            break;
+          case 'error':
+            yield { type: 'error', error: String(part.error) };
+            break;
+          default:
+            break;
+        }
+      }
+    } catch (error) {
+      this.logger.error(`Stream error: ${String(error)}`);
+      yield { type: 'error', error: error instanceof Error ? error.message : 'Stream error' };
+    }
   }
 
   /**

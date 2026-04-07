@@ -1,0 +1,1471 @@
+import { Injectable, Logger, NotFoundException } from '@nestjs/common';
+import { z } from 'zod';
+import { eq, desc, and, asc } from 'drizzle-orm';
+import { createId } from '@paralleldrive/cuid2';
+import { VercelAiService, type StreamEvent, type ToolDefinition } from '../ai';
+import { DrizzleService } from '../database';
+import { externalTasks } from '../database/schema/external-tasks';
+import { externalTaskComments } from '../database/schema/external-task-comments';
+import { taskConversations } from '../database/schema/task-conversations';
+import { taskListConversations } from '../database/schema/task-list-conversations';
+import { ExternalTasksService } from '../external-tasks/external-tasks.service';
+import { RedisService } from '../redis/redis.service';
+import { GatewayMemoryClient } from '../common/clients/gateway-memory.client';
+import type {
+  TaskContext,
+  TaskInsightResponse,
+  TaskChatStreamEvent,
+  TaskChatRequest,
+  TaskListChatRequest,
+} from './task-ai.types';
+import type {
+  PendingTaskAction,
+  PendingCreateTask,
+  PendingBulkCreateTasks,
+} from './pending-action.types';
+import {
+  PENDING_ACTION_TTL_SECONDS,
+  PENDING_ACTION_KEY_PREFIX,
+} from './pending-action.types';
+import type { NormalizedTaskPriority, NormalizedTaskStatus, TaskProviderType } from '../providers/types';
+
+const DEFAULT_MODEL = 'anthropic/claude-haiku-4.5';
+const MAX_COMMENTS = 10;
+const MAX_HISTORY = 20;
+const STALE_THRESHOLD_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
+
+const InsightOutputSchema = z.object({
+  insight: z.string().describe('1-2 sentence summary of the task state. Note blockers, staleness, or next steps.'),
+  suggestions: z
+    .array(
+      z.object({
+        label: z.string().describe('Short button label (2-4 words)'),
+        prompt: z.string().describe('Full prompt the user would send to continue the conversation'),
+      }),
+    )
+    .min(2)
+    .max(4)
+    .describe('Contextual quick-action suggestions'),
+});
+
+interface UserContext {
+  userId: string;
+  organizationId: string;
+  userEmail: string;
+}
+
+@Injectable()
+export class TaskAiService {
+  private readonly logger = new Logger(TaskAiService.name);
+
+  constructor(
+    private readonly aiService: VercelAiService,
+    private readonly drizzle: DrizzleService,
+    private readonly externalTasksService: ExternalTasksService,
+    private readonly redis: RedisService,
+    private readonly gatewayMemory: GatewayMemoryClient,
+  ) {}
+
+  // ══════════════════════════════════════════════════════════════
+  // Task context loading
+  // ══════════════════════════════════════════════════════════════
+
+  private async loadTaskContext(taskId: string): Promise<TaskContext> {
+    const [task] = await this.drizzle.db
+      .select()
+      .from(externalTasks)
+      .where(eq(externalTasks.id, taskId))
+      .limit(1);
+
+    if (!task) {
+      throw new NotFoundException(`Task ${taskId} not found`);
+    }
+
+    const comments = await this.drizzle.db
+      .select({
+        author: externalTaskComments.externalUserName,
+        body: externalTaskComments.body,
+        createdAt: externalTaskComments.externalCreatedAt,
+      })
+      .from(externalTaskComments)
+      .where(eq(externalTaskComments.externalTaskId, taskId))
+      .orderBy(desc(externalTaskComments.externalCreatedAt))
+      .limit(MAX_COMMENTS);
+
+    return {
+      id: task.id,
+      externalKey: task.externalKey,
+      title: task.title,
+      description: task.description,
+      status: task.status,
+      priority: task.priority,
+      assigneeName: task.assigneeName,
+      dueDate: task.dueDate,
+      providerType: task.providerType,
+      createdAt: task.createdAt,
+      externalUpdatedAt: task.externalUpdatedAt,
+      comments,
+    };
+  }
+
+  private buildContextBlock(ctx: TaskContext): string {
+    const lines: string[] = [
+      `# ${ctx.externalKey}: ${ctx.title}`,
+      `Status: ${ctx.status} | Priority: ${ctx.priority}`,
+    ];
+
+    if (ctx.assigneeName) lines.push(`Assignee: ${ctx.assigneeName}`);
+    if (ctx.dueDate) lines.push(`Due: ${ctx.dueDate.toISOString().slice(0, 10)}`);
+    if (ctx.description) lines.push(`\nDescription:\n${ctx.description}`);
+
+    if (ctx.comments.length > 0) {
+      lines.push('\nRecent comments:');
+      for (const c of ctx.comments) {
+        const author = c.author ?? 'Unknown';
+        const date = c.createdAt ? c.createdAt.toISOString().slice(0, 10) : '';
+        const body = c.body.length > 300 ? `${c.body.slice(0, 300)}…` : c.body;
+        lines.push(`- [${author} ${date}] ${body}`);
+      }
+    }
+
+    return lines.join('\n');
+  }
+
+  private isStale(ctx: TaskContext): boolean {
+    const lastUpdate = ctx.externalUpdatedAt ?? ctx.createdAt;
+    return Date.now() - lastUpdate.getTime() > STALE_THRESHOLD_MS;
+  }
+
+  // ══════════════════════════════════════════════════════════════
+  // Active task provider detection
+  // ══════════════════════════════════════════════════════════════
+
+  private async getActiveTaskProvider(
+    organizationId: string,
+  ): Promise<{ provider: 'LINEAR' | 'JIRA' | null; error?: string }> {
+    // Check Jira first (same order as meeting service)
+    const jiraConn = await this.externalTasksService.getConnection(organizationId, 'JIRA' as TaskProviderType);
+    if (jiraConn) return { provider: 'JIRA' };
+
+    const linearConn = await this.externalTasksService.getConnection(organizationId, 'LINEAR' as TaskProviderType);
+    if (linearConn) return { provider: 'LINEAR' };
+
+    return { provider: null, error: 'No task provider connected' };
+  }
+
+  private createNotConnectedResponse(type: string) {
+    return {
+      type,
+      notConnected: true,
+      integrationType: 'TASK_PROVIDER',
+      integrationName: 'Linear or Jira',
+      message: "You don't have Linear or Jira connected yet.",
+    };
+  }
+
+  // ══════════════════════════════════════════════════════════════
+  // Assignee resolution
+  // ══════════════════════════════════════════════════════════════
+
+  private async resolveAssigneeExternalId(
+    organizationId: string,
+    assigneeEmail: string,
+    providerType: TaskProviderType,
+  ): Promise<{ externalId: string; displayName: string } | null> {
+    try {
+      const members = await this.externalTasksService.getTeamMembers(organizationId, providerType);
+      const normalized = assigneeEmail.toLowerCase().trim();
+      const member = members.find((m) => m.email?.toLowerCase().trim() === normalized);
+      return member ? { externalId: member.externalId, displayName: member.displayName } : null;
+    } catch {
+      return null;
+    }
+  }
+
+  // ══════════════════════════════════════════════════════════════
+  // Task ID resolution
+  // ══════════════════════════════════════════════════════════════
+
+  private async resolveTaskId(
+    organizationId: string,
+    taskIdentifier: string,
+  ): Promise<{ taskId: string; taskKey?: string } | null> {
+    const trimmed = taskIdentifier.trim();
+    if (!trimmed) return null;
+
+    // Try direct lookup first
+    const task = await this.externalTasksService.getTask(trimmed).catch(() => null);
+    if (task && task.organizationId === organizationId) {
+      return { taskId: task.id, taskKey: task.externalKey };
+    }
+
+    // Search by external key
+    const { tasks } = await this.externalTasksService.listTasks(organizationId, { limit: 50 });
+    const upper = trimmed.toUpperCase();
+    const found = tasks.find(
+      (t) => t.externalKey?.toUpperCase() === upper || t.id === trimmed,
+    );
+    return found ? { taskId: found.id, taskKey: found.externalKey } : null;
+  }
+
+  // ══════════════════════════════════════════════════════════════
+  // Tool definitions
+  // ══════════════════════════════════════════════════════════════
+
+  private buildTools(
+    userContext: UserContext,
+    sessionContext?: { meetingId?: string; taskId?: string },
+  ): Record<string, ToolDefinition> {
+    return {
+      fetchWorkspaceContext: {
+        description:
+          'Load workspace-specific memory and organizational context for this request. Use this early when you need personalized context before answering or using other tools.',
+        inputSchema: z.object({
+          query: z.string().min(1).describe('The current user request or the specific context to load'),
+        }),
+        execute: async (args: unknown) => {
+          const { query } = args as { query: string };
+          if (!userContext.organizationId) {
+            return {
+              type: 'workspace_context',
+              contextAvailable: false,
+              summary: 'Workspace context is unavailable for this request.',
+              sources: [],
+              confidence: 0,
+            };
+          }
+
+          const memory = await this.gatewayMemory.getMemory({
+            userId: userContext.userId,
+            organizationId: userContext.organizationId,
+            intentType: 'chat',
+            query,
+          });
+
+          return {
+            type: 'workspace_context',
+            contextAvailable: true,
+            summary: memory.systemPromptAddendum || 'No extra workspace context was found for this request.',
+            structuredContext: memory.structuredContext,
+            sources: memory.sources,
+            confidence: memory.confidence,
+          };
+        },
+      },
+
+      getProjectStatus: {
+        description:
+          'Get project/workspace task statistics (counts by status, priority, overdue). Use when user asks about project health or status overview.',
+        inputSchema: z.object({}),
+        execute: async () => {
+          const { provider } = await this.getActiveTaskProvider(userContext.organizationId);
+          if (!provider) return this.createNotConnectedResponse('project_status');
+
+          try {
+            const stats = await this.externalTasksService.getTaskStats(userContext.organizationId);
+            return { type: 'project_status', stats };
+          } catch (error) {
+            this.logger.error(`Project status tool error: ${error}`);
+            return { type: 'project_status', stats: null, error: 'Failed to fetch project status' };
+          }
+        },
+      },
+
+      getMyTasks: {
+        description:
+          'Get tasks assigned to the current user. Use when user asks about their tasks, workload, or what to work on.',
+        inputSchema: z.object({
+          includeCompleted: z.boolean().default(false).describe('Include completed tasks'),
+          limit: z.number().min(1).max(30).default(15).describe('Max tasks to return'),
+        }),
+        execute: async (args: unknown) => {
+          const { includeCompleted, limit } = args as { includeCompleted: boolean; limit: number };
+          const { provider } = await this.getActiveTaskProvider(userContext.organizationId);
+          if (!provider) return this.createNotConnectedResponse('my_tasks');
+
+          try {
+            const data = await this.externalTasksService.getMyTasks(
+              userContext.organizationId,
+              userContext.userId,
+              { includeCompleted, limit },
+            );
+            return {
+              type: 'my_tasks',
+              tasks: data.tasks.map((t) => ({
+                id: t.id,
+                title: t.title,
+                status: t.status,
+                priority: t.priority,
+                dueDate: t.dueDate,
+                externalKey: t.externalKey,
+                externalUrl: t.externalUrl,
+              })),
+              overdue: data.overdue,
+            };
+          } catch (error) {
+            this.logger.error(`My tasks tool error: ${error}`);
+            return { type: 'my_tasks', tasks: [], overdue: 0, error: 'Failed to fetch your tasks' };
+          }
+        },
+      },
+
+      getOverdueTasks: {
+        description:
+          'Get tasks past their due date. Use when user asks about overdue, at-risk, or late tasks.',
+        inputSchema: z.object({
+          limit: z.number().min(1).max(20).default(10).describe('Max tasks to return'),
+        }),
+        execute: async (args: unknown) => {
+          const { limit } = args as { limit: number };
+          const { provider } = await this.getActiveTaskProvider(userContext.organizationId);
+          if (!provider) return this.createNotConnectedResponse('overdue_tasks');
+
+          try {
+            const data = await this.externalTasksService.getOverdueTasks(
+              userContext.organizationId,
+              { limit },
+            );
+            const now = new Date();
+            return {
+              type: 'overdue_tasks',
+              tasks: data.tasks.map((t) => {
+                const dueDate = t.dueDate ? new Date(t.dueDate) : null;
+                const daysOverdue = dueDate
+                  ? Math.floor((now.getTime() - dueDate.getTime()) / (1000 * 60 * 60 * 24))
+                  : null;
+                return {
+                  id: t.id,
+                  title: t.title,
+                  status: t.status,
+                  priority: t.priority,
+                  dueDate: t.dueDate,
+                  daysOverdue,
+                  externalKey: t.externalKey,
+                  externalUrl: t.externalUrl,
+                };
+              }),
+              total: data.total,
+            };
+          } catch (error) {
+            this.logger.error(`Overdue tasks tool error: ${error}`);
+            return { type: 'overdue_tasks', tasks: [], total: 0, error: 'Failed to fetch overdue tasks' };
+          }
+        },
+      },
+
+      getRecentActivity: {
+        description:
+          'Get recently updated tasks. Use when user asks about recent changes or activity.',
+        inputSchema: z.object({
+          hoursAgo: z.number().min(1).max(168).default(24).describe('Hours to look back'),
+          limit: z.number().min(1).max(20).default(10).describe('Max tasks to return'),
+        }),
+        execute: async (args: unknown) => {
+          const { hoursAgo, limit } = args as { hoursAgo: number; limit: number };
+          const { provider } = await this.getActiveTaskProvider(userContext.organizationId);
+          if (!provider) return this.createNotConnectedResponse('recent_activity');
+
+          try {
+            const tasks = await this.externalTasksService.getRecentActivity(
+              userContext.organizationId,
+              { hoursAgo, limit },
+            );
+            return {
+              type: 'recent_activity',
+              tasks: tasks.map((t) => ({
+                id: t.id,
+                title: t.title,
+                status: t.status,
+                priority: t.priority,
+                externalKey: t.externalKey,
+                externalUrl: t.externalUrl,
+                externalUpdatedAt: t.externalUpdatedAt,
+              })),
+              hoursAgo,
+            };
+          } catch (error) {
+            this.logger.error(`Recent activity tool error: ${error}`);
+            return { type: 'recent_activity', tasks: [], error: 'Failed to fetch recent activity' };
+          }
+        },
+      },
+
+      searchTasks: {
+        description:
+          'Search/filter tasks by status and priority. Use when user asks to find specific tasks.',
+        inputSchema: z.object({
+          status: z.string().optional().describe('Filter by status (BACKLOG, TODO, IN_PROGRESS, IN_REVIEW, DONE, CANCELLED)'),
+          priority: z.string().optional().describe('Filter by priority (NONE, LOW, MEDIUM, HIGH, URGENT)'),
+          limit: z.number().min(1).max(30).default(15).describe('Max tasks to return'),
+        }),
+        execute: async (args: unknown) => {
+          const { status, priority, limit } = args as { status?: string; priority?: string; limit: number };
+          const { provider } = await this.getActiveTaskProvider(userContext.organizationId);
+          if (!provider) return this.createNotConnectedResponse('task_search');
+
+          try {
+            const { tasks } = await this.externalTasksService.listTasks(
+              userContext.organizationId,
+              {
+                status: status?.toUpperCase() as NormalizedTaskStatus | undefined,
+                limit,
+              },
+            );
+
+            let filtered = tasks;
+            if (priority) {
+              const normalizedPriority = priority.toUpperCase();
+              filtered = tasks.filter((t) => t.priority === normalizedPriority);
+            }
+
+            return {
+              type: 'task_search',
+              filters: { status: status || 'any', priority: priority || 'any' },
+              tasks: filtered.map((t) => ({
+                id: t.id,
+                title: t.title,
+                status: t.status,
+                priority: t.priority,
+                dueDate: t.dueDate,
+                externalKey: t.externalKey,
+                externalUrl: t.externalUrl,
+                assigneeName: t.assigneeName,
+              })),
+              total: filtered.length,
+            };
+          } catch (error) {
+            this.logger.error(`Search tasks tool error: ${error}`);
+            return { type: 'task_search', tasks: [], total: 0, error: 'Failed to search tasks' };
+          }
+        },
+      },
+
+      prepareCreateTask: {
+        description:
+          'Prepare a new task for creation. Returns a preview for user confirmation. Use when user asks to create a task, add a todo, or make a new issue. Do NOT execute — user must confirm in UI.',
+        inputSchema: z.object({
+          title: z.string().min(1).max(200).describe('Task title'),
+          description: z.string().optional().describe('Task description (markdown supported)'),
+          priority: z.enum(['NONE', 'LOW', 'MEDIUM', 'HIGH', 'URGENT']).optional().describe('Task priority'),
+          assigneeEmail: z.string().email().optional().describe('Email of user to assign'),
+          dueDate: z.string().optional().describe('Due date in ISO format (YYYY-MM-DD or full ISO)'),
+          projectId: z.string().optional().describe('Project/team ID'),
+        }),
+        execute: async (args: unknown) => {
+          return this.executePrepareCreateTask(userContext, args as Record<string, unknown>);
+        },
+      },
+
+      prepareBulkCreateTasks: {
+        description:
+          'Prepare multiple tasks for creation. Returns previews for user confirmation. Use when user asks to create multiple tasks at once (max 10).',
+        inputSchema: z.object({
+          tasks: z
+            .array(
+              z.object({
+                title: z.string().min(1).max(200),
+                description: z.string().optional(),
+                priority: z.enum(['NONE', 'LOW', 'MEDIUM', 'HIGH', 'URGENT']).optional(),
+                assigneeEmail: z.string().email().optional(),
+                dueDate: z.string().optional(),
+                projectId: z.string().optional(),
+              }),
+            )
+            .min(1)
+            .max(10)
+            .describe('Array of tasks to create'),
+        }),
+        execute: async (args: unknown) => {
+          return this.executePrepareBulkCreateTasks(userContext, args as Record<string, unknown>);
+        },
+      },
+
+      prepareUpdateTask: {
+        description:
+          'Prepare changes to an existing task. Returns a preview for user confirmation. Use when user asks to update task fields.',
+        inputSchema: z.object({
+          taskIdentifier: z.string().describe('Task ID or external key (e.g. ENG-123)'),
+          title: z.string().optional().describe('New title'),
+          description: z.string().optional().describe('New description'),
+          priority: z.enum(['NONE', 'LOW', 'MEDIUM', 'HIGH', 'URGENT']).optional().describe('New priority'),
+          status: z.enum(['BACKLOG', 'TODO', 'IN_PROGRESS', 'IN_REVIEW', 'DONE', 'CANCELLED']).optional().describe('New status'),
+          dueDate: z.string().optional().describe('New due date (ISO)'),
+        }),
+        execute: async (args: unknown) => {
+          return this.executePrepareUpdateTask(userContext, args as Record<string, unknown>);
+        },
+      },
+
+      prepareAssignTask: {
+        description:
+          'Prepare assigning a task to a team member. Returns a preview for user confirmation.',
+        inputSchema: z.object({
+          taskIdentifier: z.string().describe('Task ID or external key (e.g. ENG-123)'),
+          assigneeEmail: z.string().email().describe('Email of user to assign'),
+        }),
+        execute: async (args: unknown) => {
+          return this.executePrepareAssignTask(userContext, args as Record<string, unknown>);
+        },
+      },
+
+      confirmAction: {
+        description: 'Confirm or cancel a pending task action. Only the UI calls this — never invoke it yourself.',
+        inputSchema: z.object({
+          pendingId: z.string().describe('Pending action ID'),
+          confirmed: z.boolean().describe('Whether user confirmed'),
+          modifications: z.record(z.string(), z.unknown()).optional().describe('User modifications'),
+        }),
+        execute: async (args: unknown) => {
+          return this.executeConfirmAction(userContext, args as Record<string, unknown>);
+        },
+      },
+    };
+  }
+
+  // ══════════════════════════════════════════════════════════════
+  // Tool execution: task mutations
+  // ══════════════════════════════════════════════════════════════
+
+  private async executePrepareCreateTask(
+    userContext: UserContext,
+    args: Record<string, unknown>,
+  ): Promise<Record<string, unknown>> {
+    const { provider } = await this.getActiveTaskProvider(userContext.organizationId);
+    if (!provider) return this.createNotConnectedResponse('task_preview');
+
+    const title = String(args.title ?? '').trim();
+    if (!title) return { type: 'task_preview', error: 'Task title is required' };
+
+    const assigneeEmail = args.assigneeEmail as string | undefined;
+    let assigneeExternalId: string | undefined;
+    let assigneeName: string | undefined;
+    if (assigneeEmail) {
+      const resolved = await this.resolveAssigneeExternalId(
+        userContext.organizationId,
+        assigneeEmail,
+        provider,
+      );
+      if (resolved) {
+        assigneeExternalId = resolved.externalId;
+        assigneeName = resolved.displayName;
+      }
+    }
+
+    const priority = args.priority as PendingCreateTask['payload']['priority'];
+    const pendingId = createId();
+    const payload: PendingCreateTask['payload'] = {
+      title,
+      description: (args.description as string) || undefined,
+      priority: priority || undefined,
+      assigneeEmail,
+      assigneeExternalId,
+      assigneeName,
+      dueDate: (args.dueDate as string) || undefined,
+      projectId: (args.projectId as string) || undefined,
+    };
+
+    const pending: PendingTaskAction = {
+      action: 'create',
+      userId: userContext.userId,
+      organizationId: userContext.organizationId,
+      providerType: provider,
+      createdAt: new Date().toISOString(),
+      payload,
+    };
+
+    if (this.redis.isAvailable()) {
+      await this.redis.setJSON(
+        `${PENDING_ACTION_KEY_PREFIX}${pendingId}`,
+        pending,
+        PENDING_ACTION_TTL_SECONDS,
+      );
+    }
+
+    return {
+      type: 'task_preview',
+      action: 'create',
+      pendingId,
+      task: {
+        title: payload.title,
+        description: payload.description,
+        priority: payload.priority,
+        assigneeEmail: payload.assigneeEmail,
+        assigneeName: payload.assigneeName,
+        dueDate: payload.dueDate,
+      },
+      requiresConfirmation: true,
+    };
+  }
+
+  private async executePrepareBulkCreateTasks(
+    userContext: UserContext,
+    args: Record<string, unknown>,
+  ): Promise<Record<string, unknown>> {
+    const { provider } = await this.getActiveTaskProvider(userContext.organizationId);
+    if (!provider) return this.createNotConnectedResponse('bulk_task_preview');
+
+    const rawTasks = args.tasks as Array<Record<string, unknown>>;
+    if (!Array.isArray(rawTasks) || rawTasks.length === 0) {
+      return { type: 'bulk_task_preview', error: 'At least one task is required' };
+    }
+
+    type TaskPayload = PendingBulkCreateTasks['payload']['tasks'][number];
+    const tasks: TaskPayload[] = [];
+
+    for (const t of rawTasks.slice(0, 10)) {
+      const title = String(t.title ?? '').trim();
+      if (!title) continue;
+
+      const assigneeEmail = t.assigneeEmail as string | undefined;
+      let assigneeExternalId: string | undefined;
+      let assigneeName: string | undefined;
+      if (assigneeEmail) {
+        const resolved = await this.resolveAssigneeExternalId(
+          userContext.organizationId,
+          assigneeEmail,
+          provider,
+        );
+        if (resolved) {
+          assigneeExternalId = resolved.externalId;
+          assigneeName = resolved.displayName;
+        }
+      }
+
+      tasks.push({
+        title,
+        description: (t.description as string) || undefined,
+        priority: (t.priority as TaskPayload['priority']) || undefined,
+        assigneeEmail,
+        assigneeExternalId,
+        assigneeName,
+        dueDate: (t.dueDate as string) || undefined,
+        projectId: (t.projectId as string) || undefined,
+      });
+    }
+
+    if (tasks.length === 0) {
+      return { type: 'bulk_task_preview', error: 'No valid tasks to create' };
+    }
+
+    const pendingId = createId();
+    const pending: PendingTaskAction = {
+      action: 'bulk_create',
+      userId: userContext.userId,
+      organizationId: userContext.organizationId,
+      providerType: provider,
+      createdAt: new Date().toISOString(),
+      payload: { tasks },
+    };
+
+    if (this.redis.isAvailable()) {
+      await this.redis.setJSON(
+        `${PENDING_ACTION_KEY_PREFIX}${pendingId}`,
+        pending,
+        PENDING_ACTION_TTL_SECONDS,
+      );
+    }
+
+    return {
+      type: 'bulk_task_preview',
+      action: 'create',
+      pendingId,
+      tasks: tasks.map((t) => ({
+        title: t.title,
+        description: t.description,
+        priority: t.priority,
+        assigneeEmail: t.assigneeEmail,
+        assigneeName: t.assigneeName,
+        dueDate: t.dueDate,
+      })),
+      count: tasks.length,
+      requiresConfirmation: true,
+    };
+  }
+
+  private async executePrepareUpdateTask(
+    userContext: UserContext,
+    args: Record<string, unknown>,
+  ): Promise<Record<string, unknown>> {
+    const { provider } = await this.getActiveTaskProvider(userContext.organizationId);
+    if (!provider) return this.createNotConnectedResponse('task_preview');
+
+    const taskIdentifier = String(args.taskIdentifier ?? '').trim();
+    if (!taskIdentifier) return { type: 'task_preview', error: 'Task identifier is required' };
+
+    const resolved = await this.resolveTaskId(userContext.organizationId, taskIdentifier);
+    if (!resolved) return { type: 'task_preview', error: `Task "${taskIdentifier}" not found` };
+
+    const task = await this.externalTasksService.getTask(resolved.taskId);
+    if (!task) return { type: 'task_preview', error: 'Failed to fetch task' };
+
+    const proposedChanges: Record<string, unknown> = {};
+    if (args.title !== undefined) proposedChanges.title = args.title;
+    if (args.description !== undefined) proposedChanges.description = args.description;
+    if (args.priority !== undefined) proposedChanges.priority = args.priority;
+    if (args.status !== undefined) proposedChanges.status = args.status;
+    if (args.dueDate !== undefined) proposedChanges.dueDate = args.dueDate;
+
+    if (Object.keys(proposedChanges).length === 0) {
+      return { type: 'task_preview', error: 'No changes specified' };
+    }
+
+    const currentValues: Record<string, unknown> = {
+      title: task.title,
+      description: task.description,
+      status: task.status,
+      priority: task.priority,
+      dueDate: task.dueDate,
+      assigneeName: task.assigneeName,
+    };
+
+    const pendingId = createId();
+    const pending: PendingTaskAction = {
+      action: 'update',
+      userId: userContext.userId,
+      organizationId: userContext.organizationId,
+      providerType: provider,
+      createdAt: new Date().toISOString(),
+      payload: {
+        taskId: resolved.taskId,
+        taskKey: resolved.taskKey,
+        currentValues,
+        proposedChanges,
+      },
+    };
+
+    if (this.redis.isAvailable()) {
+      await this.redis.setJSON(
+        `${PENDING_ACTION_KEY_PREFIX}${pendingId}`,
+        pending,
+        PENDING_ACTION_TTL_SECONDS,
+      );
+    }
+
+    return {
+      type: 'task_preview',
+      action: 'update',
+      pendingId,
+      taskIdentifier: resolved.taskKey ?? resolved.taskId,
+      currentValues,
+      proposedChanges,
+      requiresConfirmation: true,
+    };
+  }
+
+  private async executePrepareAssignTask(
+    userContext: UserContext,
+    args: Record<string, unknown>,
+  ): Promise<Record<string, unknown>> {
+    const { provider } = await this.getActiveTaskProvider(userContext.organizationId);
+    if (!provider) return this.createNotConnectedResponse('task_preview');
+
+    const taskIdentifier = String(args.taskIdentifier ?? '').trim();
+    const assigneeEmail = String(args.assigneeEmail ?? '').trim();
+    if (!taskIdentifier || !assigneeEmail) {
+      return { type: 'task_preview', error: 'Task identifier and assignee email are required' };
+    }
+
+    const resolved = await this.resolveTaskId(userContext.organizationId, taskIdentifier);
+    if (!resolved) return { type: 'task_preview', error: `Task "${taskIdentifier}" not found` };
+
+    const assigneeResolved = await this.resolveAssigneeExternalId(
+      userContext.organizationId,
+      assigneeEmail,
+      provider,
+    );
+    if (!assigneeResolved) {
+      return { type: 'task_preview', error: `Assignee "${assigneeEmail}" not found in workspace` };
+    }
+
+    const task = await this.externalTasksService.getTask(resolved.taskId);
+    const currentAssigneeName = task?.assigneeName ?? null;
+
+    const pendingId = createId();
+    const pending: PendingTaskAction = {
+      action: 'assign',
+      userId: userContext.userId,
+      organizationId: userContext.organizationId,
+      providerType: provider,
+      createdAt: new Date().toISOString(),
+      payload: {
+        taskId: resolved.taskId,
+        taskKey: resolved.taskKey,
+        currentAssigneeName: currentAssigneeName ?? undefined,
+        newAssigneeEmail: assigneeEmail,
+        newAssigneeExternalId: assigneeResolved.externalId,
+        newAssigneeName: assigneeResolved.displayName,
+      },
+    };
+
+    if (this.redis.isAvailable()) {
+      await this.redis.setJSON(
+        `${PENDING_ACTION_KEY_PREFIX}${pendingId}`,
+        pending,
+        PENDING_ACTION_TTL_SECONDS,
+      );
+    }
+
+    return {
+      type: 'task_preview',
+      action: 'assign',
+      pendingId,
+      taskIdentifier: resolved.taskKey ?? resolved.taskId,
+      currentAssignee: currentAssigneeName,
+      proposedAssignee: {
+        name: assigneeResolved.displayName,
+        email: assigneeEmail,
+      },
+      requiresConfirmation: true,
+    };
+  }
+
+  // ══════════════════════════════════════════════════════════════
+  // Confirm action (user confirmed/cancelled in UI)
+  // ══════════════════════════════════════════════════════════════
+
+  async confirmAction(
+    userContext: UserContext,
+    pendingId: string,
+    confirmed: boolean,
+    modifications?: Record<string, unknown>,
+  ): Promise<Record<string, unknown>> {
+    return this.executeConfirmAction(userContext, {
+      pendingId,
+      confirmed,
+      modifications: modifications ?? {},
+    });
+  }
+
+  private async executeConfirmAction(
+    userContext: UserContext,
+    args: Record<string, unknown>,
+  ): Promise<Record<string, unknown>> {
+    const pendingId = String(args.pendingId ?? '').trim();
+    const confirmed = args.confirmed === true;
+    const modifications = (args.modifications as Record<string, unknown>) ?? {};
+
+    if (!pendingId) return { type: 'task_executed', error: 'Missing pendingId' };
+
+    if (!this.redis.isAvailable()) {
+      return { type: 'task_executed', error: 'Confirmation service unavailable' };
+    }
+
+    const pending = await this.redis.getJSON<PendingTaskAction>(
+      `${PENDING_ACTION_KEY_PREFIX}${pendingId}`,
+    );
+
+    if (!pending) {
+      return { type: 'task_cancelled', message: 'This action has expired. Please try again.' };
+    }
+
+    if (pending.userId !== userContext.userId || pending.organizationId !== userContext.organizationId) {
+      return { type: 'task_cancelled', message: 'Unauthorized' };
+    }
+
+    await this.redis.del(`${PENDING_ACTION_KEY_PREFIX}${pendingId}`);
+
+    if (!confirmed) {
+      return { type: 'task_cancelled', message: 'Action cancelled by user' };
+    }
+
+    const providerType = pending.providerType ?? ('LINEAR' as TaskProviderType);
+
+    try {
+      if (pending.action === 'create') {
+        return await this.executeCreate(pending, modifications, providerType);
+      }
+
+      if (pending.action === 'bulk_create') {
+        return await this.executeBulkCreate(pending, modifications, providerType);
+      }
+
+      if (pending.action === 'update') {
+        return await this.executeUpdate(pending, modifications);
+      }
+
+      if (pending.action === 'assign') {
+        return await this.executeAssign(pending, modifications);
+      }
+
+      return { type: 'task_cancelled', message: 'Unknown action' };
+    } catch (error) {
+      this.logger.error(`Confirm action error: ${error}`);
+      return {
+        type: 'task_executed',
+        error: error instanceof Error ? error.message : 'Unknown error',
+      };
+    }
+  }
+
+  private async executeCreate(
+    pending: PendingCreateTask,
+    modifications: Record<string, unknown>,
+    providerType: TaskProviderType,
+  ): Promise<Record<string, unknown>> {
+    const p = pending.payload;
+    const title = (modifications.title as string) ?? p.title;
+    const description = (modifications.description as string) ?? p.description;
+    const priority = ((modifications.priority as string) ?? p.priority) as NormalizedTaskPriority | undefined;
+    let assigneeExternalId = (modifications.assigneeExternalId as string) ?? p.assigneeExternalId;
+    const assigneeEmail = (modifications.assigneeEmail as string) ?? p.assigneeEmail;
+    if (assigneeEmail && !assigneeExternalId) {
+      const resolved = await this.resolveAssigneeExternalId(
+        pending.organizationId,
+        assigneeEmail,
+        providerType,
+      );
+      if (resolved) assigneeExternalId = resolved.externalId;
+    }
+    const dueDate = (modifications.dueDate as string) ?? p.dueDate;
+    const projectId = (modifications.projectId as string) ?? p.projectId;
+
+    const task = await this.externalTasksService.createInProvider(
+      pending.organizationId,
+      providerType,
+      {
+        title,
+        description: description || undefined,
+        priority: priority || undefined,
+        assigneeExternalId: assigneeExternalId || undefined,
+        dueDate: dueDate ? new Date(dueDate) : undefined,
+        projectId: projectId || undefined,
+      },
+    );
+
+    return {
+      type: 'task_executed',
+      action: 'create',
+      task: {
+        id: task.id,
+        key: task.externalKey,
+        title: task.title,
+        url: task.externalUrl,
+      },
+    };
+  }
+
+  private async executeBulkCreate(
+    pending: PendingBulkCreateTasks,
+    modifications: Record<string, unknown>,
+    providerType: TaskProviderType,
+  ): Promise<Record<string, unknown>> {
+    const mods = (modifications.tasks as Record<string, unknown>[]) ?? [];
+    const inputs = pending.payload.tasks.map((t, idx) => {
+      const m = mods[idx] as Record<string, unknown> | undefined;
+      const dueDate = (m?.dueDate as string) ?? t.dueDate;
+      return {
+        title: (m?.title as string) ?? t.title,
+        description: ((m?.description as string) ?? t.description) || undefined,
+        priority: (((m?.priority as string) ?? t.priority) || undefined) as NormalizedTaskPriority | undefined,
+        assigneeExternalId: ((m?.assigneeExternalId as string) ?? t.assigneeExternalId) || undefined,
+        dueDate: dueDate ? new Date(dueDate) : undefined,
+        projectId: ((m?.projectId as string) ?? t.projectId) || undefined,
+      };
+    });
+
+    const results = await this.externalTasksService.bulkCreateInProvider(
+      pending.organizationId,
+      providerType,
+      inputs,
+    );
+
+    const mapped = results.map((r, i) => {
+      const title = pending.payload.tasks[i]?.title ?? 'Task';
+      if (r.success) {
+        return {
+          title,
+          success: true,
+          task: {
+            id: r.task.id,
+            key: r.task.externalKey,
+            title: r.task.title,
+            url: r.task.externalUrl,
+          },
+        };
+      }
+      return { title, success: false, error: r.error };
+    });
+
+    const created = mapped.filter((r) => r.success);
+    return {
+      type: 'task_executed',
+      action: 'bulk_create',
+      created: created.length,
+      failed: mapped.length - created.length,
+      tasks: mapped,
+    };
+  }
+
+  private async executeUpdate(
+    pending: PendingTaskAction & { action: 'update' },
+    modifications: Record<string, unknown>,
+  ): Promise<Record<string, unknown>> {
+    const p = pending.payload;
+    const changes = { ...p.proposedChanges, ...modifications };
+    const updates: Record<string, unknown> = {};
+    if (changes.title !== undefined) updates.title = changes.title;
+    if (changes.description !== undefined) updates.description = changes.description;
+    if (changes.priority !== undefined) updates.priority = changes.priority;
+    if (changes.status !== undefined) updates.status = changes.status;
+    if (changes.dueDate !== undefined) updates.dueDate = new Date(changes.dueDate as string);
+
+    if (Object.keys(updates).length === 0) {
+      return { type: 'task_executed', error: 'No changes to apply' };
+    }
+
+    const task = await this.externalTasksService.updateInProvider(p.taskId, updates as any);
+    return {
+      type: 'task_executed',
+      action: 'update',
+      task: {
+        id: task.id,
+        key: task.externalKey,
+        title: task.title,
+        url: task.externalUrl,
+      },
+    };
+  }
+
+  private async executeAssign(
+    pending: PendingTaskAction & { action: 'assign' },
+    modifications: Record<string, unknown>,
+  ): Promise<Record<string, unknown>> {
+    const p = pending.payload;
+    const assigneeExternalId =
+      (modifications.assigneeExternalId as string) ?? p.newAssigneeExternalId;
+
+    const task = await this.externalTasksService.updateInProvider(p.taskId, {
+      assigneeExternalId,
+    } as any);
+
+    return {
+      type: 'task_executed',
+      action: 'assign',
+      task: {
+        id: task.id,
+        key: task.externalKey,
+        title: task.title,
+        url: task.externalUrl,
+      },
+    };
+  }
+
+  // ══════════════════════════════════════════════════════════════
+  // Conversation persistence
+  // ══════════════════════════════════════════════════════════════
+
+  private async saveMessage(
+    taskId: string,
+    userId: string,
+    role: 'user' | 'assistant',
+    content: string,
+  ): Promise<void> {
+    await this.drizzle.db.insert(taskConversations).values({
+      taskId,
+      userId,
+      role,
+      content,
+    });
+  }
+
+  private async getConversationHistory(
+    taskId: string,
+    userId: string,
+  ): Promise<Array<{ role: 'user' | 'assistant'; content: string }>> {
+    const rows = await this.drizzle.db
+      .select({
+        role: taskConversations.role,
+        content: taskConversations.content,
+      })
+      .from(taskConversations)
+      .where(
+        and(eq(taskConversations.taskId, taskId), eq(taskConversations.userId, userId)),
+      )
+      .orderBy(asc(taskConversations.createdAt))
+      .limit(MAX_HISTORY);
+
+    return rows as Array<{ role: 'user' | 'assistant'; content: string }>;
+  }
+
+  async getMessages(
+    taskId: string,
+    userId: string,
+  ): Promise<Array<{ role: 'user' | 'assistant'; content: string; createdAt: string }>> {
+    const rows = await this.drizzle.db
+      .select({
+        role: taskConversations.role,
+        content: taskConversations.content,
+        createdAt: taskConversations.createdAt,
+      })
+      .from(taskConversations)
+      .where(
+        and(eq(taskConversations.taskId, taskId), eq(taskConversations.userId, userId)),
+      )
+      .orderBy(asc(taskConversations.createdAt))
+      .limit(100);
+
+    return rows.map((r) => ({
+      role: r.role as 'user' | 'assistant',
+      content: r.content,
+      createdAt: r.createdAt.toISOString(),
+    }));
+  }
+
+  // ══════════════════════════════════════════════════════════════
+  // Insight endpoint
+  // ══════════════════════════════════════════════════════════════
+
+  async getInsight(taskId: string): Promise<TaskInsightResponse> {
+    if (!this.aiService.isAvailable()) {
+      return {
+        insight: '',
+        suggestions: [
+          { label: 'Break into subtasks', prompt: 'Break this task into subtasks' },
+          { label: 'Draft an update', prompt: 'Draft a status update for this task' },
+        ],
+        stale: false,
+      };
+    }
+
+    const ctx = await this.loadTaskContext(taskId);
+    const contextBlock = this.buildContextBlock(ctx);
+    const stale = this.isStale(ctx);
+
+    try {
+      const result = await this.aiService.generateStructuredOutput({
+        model: DEFAULT_MODEL,
+        schema: InsightOutputSchema,
+        messages: [
+          {
+            role: 'system',
+            content: [
+              'You are a task assistant. Given a task from a project management tool,',
+              'produce a short insight (1-2 sentences) summarising its current state.',
+              'Note staleness, blockers, missing info, or obvious next steps.',
+              'Also suggest 2-4 quick actions the user might want to take.',
+              'Keep suggestion labels very short (2-4 words) and prompts actionable.',
+            ].join(' '),
+          },
+          {
+            role: 'user',
+            content: `Current time: ${new Date().toISOString()}\n\n${contextBlock}`,
+          },
+        ],
+        temperature: 0.3,
+      });
+
+      return { insight: result.insight, suggestions: result.suggestions, stale };
+    } catch (error) {
+      this.logger.error(`Insight generation failed for ${taskId}: ${String(error)}`);
+      return {
+        insight: '',
+        suggestions: [
+          { label: 'Break into subtasks', prompt: 'Break this task into subtasks' },
+          { label: 'Draft an update', prompt: 'Draft a status update for this task' },
+        ],
+        stale,
+      };
+    }
+  }
+
+  // ══════════════════════════════════════════════════════════════
+  // Streaming chat: task detail
+  // ══════════════════════════════════════════════════════════════
+
+  async *streamChat(
+    request: TaskChatRequest,
+    userContext: UserContext,
+  ): AsyncGenerator<TaskChatStreamEvent> {
+    if (!this.aiService.isAvailable()) {
+      yield { type: 'error', error: 'AI service not configured' };
+      return;
+    }
+
+    const message = request.message?.trim();
+    if (!message) {
+      yield { type: 'error', error: 'Message is required' };
+      return;
+    }
+
+    const ctx = await this.loadTaskContext(request.taskId);
+    const contextBlock = this.buildContextBlock(ctx);
+
+    const conversationId =
+      request.conversationId ??
+      `task_conv_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`;
+
+    await this.saveMessage(request.taskId, userContext.userId, 'user', message);
+
+    const history = await this.getConversationHistory(request.taskId, userContext.userId);
+    const priorHistory = history.slice(0, -1);
+
+    const tools = this.buildTools(userContext, { taskId: request.taskId });
+
+    const systemPrompt = [
+      `You are an AI assistant helping with task management.`,
+      `The user is looking at a specific ${ctx.providerType} task. Use the task context below to answer questions,`,
+      `suggest improvements, break the task down, draft updates, or find related issues.`,
+      `Be concise and actionable. Current time: ${new Date().toISOString()}.`,
+      '',
+      '## Task Mutation Rules',
+      '- Use prepareCreateTask, prepareBulkCreateTasks, prepareUpdateTask, or prepareAssignTask to propose changes. These return a preview — they do NOT execute.',
+      '- NEVER call confirmAction yourself. The user will confirm or cancel in the UI.',
+      '- After calling a prepare tool, tell the user what you prepared and ask them to review it in the card below.',
+      '',
+      `---\nTask Context:\n${contextBlock}\n---`,
+    ].join('\n');
+
+    const messages: Array<{ role: 'system' | 'user' | 'assistant'; content: string }> = [
+      ...priorHistory.map((m) => ({ role: m.role as 'user' | 'assistant', content: m.content })),
+      { role: 'user', content: message },
+    ];
+
+    const taskId = request.taskId;
+    const userId = userContext.userId;
+    const drizzle = this.drizzle;
+    const logger = this.logger;
+
+    try {
+      const generator = this.aiService.streamChatWithTools({
+        model: DEFAULT_MODEL,
+        system: systemPrompt,
+        messages,
+        tools,
+        maxSteps: 5,
+        onFinish: async ({ text }) => {
+          if (text.trim()) {
+            try {
+              await drizzle.db.insert(taskConversations).values({
+                taskId,
+                userId,
+                role: 'assistant',
+                content: text,
+              });
+            } catch (saveError) {
+              logger.error(`Failed to persist assistant message: ${String(saveError)}`);
+            }
+          }
+        },
+        analytics: {
+          distinctId: userContext.userId,
+          properties: {
+            taskId: request.taskId,
+            providerType: request.providerType,
+            userEmail: userContext.userEmail,
+            chatScope: 'task-detail',
+            hasTools: true,
+          },
+        },
+      });
+
+      for await (const event of generator) {
+        yield event as TaskChatStreamEvent;
+      }
+
+      yield { type: 'done', content: conversationId };
+    } catch (error) {
+      this.logger.error(`Task chat stream failed: ${String(error)}`);
+      yield { type: 'error', error: error instanceof Error ? error.message : 'Stream failed' };
+    }
+  }
+
+  // ══════════════════════════════════════════════════════════════
+  // Streaming chat: task list
+  // ══════════════════════════════════════════════════════════════
+
+  async getTaskListMessages(
+    userId: string,
+  ): Promise<Array<{ role: 'user' | 'assistant'; content: string; createdAt: string }>> {
+    const rows = await this.drizzle.db
+      .select({
+        role: taskListConversations.role,
+        content: taskListConversations.content,
+        createdAt: taskListConversations.createdAt,
+      })
+      .from(taskListConversations)
+      .where(eq(taskListConversations.userId, userId))
+      .orderBy(asc(taskListConversations.createdAt))
+      .limit(100);
+
+    return rows.map((r) => ({
+      role: r.role as 'user' | 'assistant',
+      content: r.content,
+      createdAt: r.createdAt.toISOString(),
+    }));
+  }
+
+  private buildTaskListContextBlock(
+    tasks: Array<{ externalKey: string; title: string; status: string; priority: string; assigneeName: string | null }>,
+    request: TaskListChatRequest,
+  ): string {
+    const lines: string[] = [];
+
+    if (tasks.length > 0) {
+      lines.push('# Current Task Queue');
+      for (const t of tasks.slice(0, 30)) {
+        const assignee = t.assigneeName ? ` (${t.assigneeName})` : '';
+        lines.push(`- ${t.externalKey}: ${t.title} [${t.status}, ${t.priority}]${assignee}`);
+      }
+      if (tasks.length > 30) {
+        lines.push(`... and ${tasks.length - 30} more tasks`);
+      }
+    }
+
+    if (request.suggestions && request.suggestions.length > 0) {
+      lines.push('\n# Pending AI Suggestions');
+      for (const s of request.suggestions) {
+        const meta = [s.priority, s.triageTier, s.assigneeName].filter(Boolean).join(', ');
+        lines.push(`- [${s.id}] ${s.title}${meta ? ` (${meta})` : ''}`);
+      }
+    }
+
+    if (request.suggestionContext) {
+      const sc = request.suggestionContext;
+      lines.push('\n# Suggestion Being Edited');
+      lines.push(`ID: ${sc.suggestionId}`);
+      lines.push(`Title: ${sc.title}`);
+      if (sc.description) lines.push(`Description: ${sc.description}`);
+      if (sc.priority) lines.push(`Priority: ${sc.priority}`);
+      if (sc.assigneeName) lines.push(`Assignee: ${sc.assigneeName}`);
+      if (sc.triageTier) lines.push(`Triage Tier: ${sc.triageTier}`);
+      if (sc.dueDate) lines.push(`Due: ${sc.dueDate}`);
+    }
+
+    return lines.join('\n');
+  }
+
+  async *streamTaskListChat(
+    request: TaskListChatRequest,
+    userContext: UserContext,
+  ): AsyncGenerator<TaskChatStreamEvent> {
+    if (!this.aiService.isAvailable()) {
+      yield { type: 'error', error: 'AI service not configured' };
+      return;
+    }
+
+    const message = request.message.trim();
+    if (!message) {
+      yield { type: 'error', error: 'Message is required' };
+      return;
+    }
+
+    // Load active tasks directly from DB (we're in the task service!)
+    const activeTasks = await this.drizzle.db
+      .select({
+        externalKey: externalTasks.externalKey,
+        title: externalTasks.title,
+        status: externalTasks.status,
+        priority: externalTasks.priority,
+        assigneeName: externalTasks.assigneeName,
+      })
+      .from(externalTasks)
+      .where(eq(externalTasks.organizationId, userContext.organizationId))
+      .orderBy(desc(externalTasks.createdAt))
+      .limit(50);
+
+    const contextBlock = this.buildTaskListContextBlock(activeTasks, request);
+
+    const conversationId =
+      request.conversationId ??
+      `tl_conv_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`;
+
+    await this.drizzle.db.insert(taskListConversations).values({
+      userId: userContext.userId,
+      role: 'user',
+      content: message,
+    });
+
+    const history = await this.drizzle.db
+      .select({
+        role: taskListConversations.role,
+        content: taskListConversations.content,
+      })
+      .from(taskListConversations)
+      .where(eq(taskListConversations.userId, userContext.userId))
+      .orderBy(asc(taskListConversations.createdAt))
+      .limit(MAX_HISTORY);
+
+    const priorHistory = history.slice(0, -1);
+
+    const tools = this.buildTools(userContext);
+
+    const systemPrompt = [
+      'You are a task management AI assistant.',
+      `The user is viewing their ${request.providerType} task queue.`,
+      'You can help them understand their workload, triage suggestions, prioritise tasks,',
+      'identify overdue or at-risk items, and break down work.',
+      request.suggestionContext
+        ? 'The user is editing a specific suggestion. Help them modify it as requested.'
+        : '',
+      'Be concise and actionable.',
+      `Current time: ${new Date().toISOString()}.`,
+      '',
+      '## Task Mutation Rules',
+      '- Use prepareCreateTask, prepareBulkCreateTasks, prepareUpdateTask, or prepareAssignTask to propose changes. These return a preview — they do NOT execute.',
+      '- NEVER call confirmAction yourself. The user will confirm or cancel in the UI.',
+      '- After calling a prepare tool, tell the user what you prepared and ask them to review it in the card below.',
+      '',
+      `---\n${contextBlock}\n---`,
+    ].filter(Boolean).join('\n');
+
+    const messages: Array<{ role: 'system' | 'user' | 'assistant'; content: string }> = [
+      ...priorHistory.map((m) => ({
+        role: m.role as 'user' | 'assistant',
+        content: m.content,
+      })),
+      { role: 'user', content: message },
+    ];
+
+    const userId = userContext.userId;
+    const drizzle = this.drizzle;
+    const logger = this.logger;
+
+    try {
+      const generator = this.aiService.streamChatWithTools({
+        model: DEFAULT_MODEL,
+        system: systemPrompt,
+        messages,
+        tools,
+        maxSteps: 5,
+        onFinish: async ({ text }) => {
+          if (text.trim()) {
+            try {
+              await drizzle.db.insert(taskListConversations).values({
+                userId,
+                role: 'assistant',
+                content: text,
+              });
+            } catch (saveError) {
+              logger.error(
+                `Failed to persist task-list assistant message: ${String(saveError)}`,
+              );
+            }
+          }
+        },
+        analytics: {
+          distinctId: userContext.userId,
+          properties: {
+            chatScope: 'task-list',
+            providerType: request.providerType,
+            hasSuggestionContext: !!request.suggestionContext,
+            suggestionCount: request.suggestions?.length ?? 0,
+            userEmail: userContext.userEmail,
+            hasTools: true,
+          },
+        },
+      });
+
+      for await (const event of generator) {
+        yield event as TaskChatStreamEvent;
+      }
+
+      yield { type: 'done', content: conversationId };
+    } catch (error) {
+      this.logger.error(`Task-list chat stream failed: ${String(error)}`);
+      yield {
+        type: 'error',
+        error: error instanceof Error ? error.message : 'Stream failed',
+      };
+    }
+  }
+}

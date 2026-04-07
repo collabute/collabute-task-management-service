@@ -41,6 +41,7 @@ export interface SyncResult {
 }
 
 import type { LinearTokenSource } from '../common';
+import { JiraTokenService } from '../common';
 
 @Injectable()
 export class ExternalTasksService {
@@ -51,6 +52,7 @@ export class ExternalTasksService {
     private readonly providerFactory: TaskProviderFactoryService,
     private readonly tokenEncryption: TokenEncryptionService,
     private readonly linearToken: LinearTokenService,
+    private readonly jiraToken: JiraTokenService,
     private readonly gatewayMemory: GatewayMemoryClient,
     private readonly autoAssignService: AutoAssignService,
   ) {}
@@ -68,6 +70,8 @@ export class ExternalTasksService {
       );
       if (connection.providerType === 'LINEAR') {
         resolvedConnection = await this.linearToken.refreshConnection(connection, organizationId);
+      } else if (connection.providerType === 'JIRA') {
+        resolvedConnection = await this.jiraToken.refreshConnection(connection, organizationId);
       } else {
         throw new BadRequestException(
           `${connection.providerType} access token expired. Please reconnect your workspace.`,
@@ -84,6 +88,7 @@ export class ExternalTasksService {
         ? this.tokenEncryption.decrypt(resolvedConnection.refreshToken)
         : undefined,
       tokenExpiresAt: resolvedConnection.tokenExpiresAt ?? undefined,
+      providerWorkspaceId: resolvedConnection.providerWorkspaceId,
     };
 
     return this.providerFactory.getProvider(

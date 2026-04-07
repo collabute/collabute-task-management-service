@@ -11,17 +11,8 @@ import {
 import type { Request } from 'express';
 import { Public } from '../common';
 import { WebhookService } from './webhook.service';
-
-interface LinearWebhookPayload {
-  action: string;
-  type: string;
-  data: Record<string, unknown>;
-  createdAt: string;
-  organizationId?: string;
-  webhookId?: string;
-  userId?: string;
-  appUserId?: string;
-}
+import type { LinearWebhookPayload } from '../linear/linear.types';
+import type { JiraWebhookPayload } from '../jira/jira.types';
 
 @Controller('webhooks')
 export class WebhookController {
@@ -43,6 +34,26 @@ export class WebhookController {
     const rawBody = req.rawBody?.toString() ?? JSON.stringify(payload);
 
     await this.webhookService.processLinearWebhook(rawBody, signature ?? '', payload);
+
+    return { received: true };
+  }
+
+  /**
+   * Jira webhook endpoint
+   * Receives issue create/update/delete events
+   */
+  @Post('jira')
+  @Public()
+  @HttpCode(HttpStatus.OK)
+  async handleJiraWebhook(
+    @Headers('x-hub-signature-256') signature: string,
+    @Headers('authorization') authorization: string,
+    @Body() payload: JiraWebhookPayload,
+    @Req() req: RawBodyRequest<Request>,
+  ): Promise<{ received: boolean }> {
+    const rawBody = req.rawBody?.toString() ?? JSON.stringify(payload);
+
+    await this.webhookService.processJiraWebhook(rawBody, signature ?? '', authorization ?? '', payload);
 
     return { received: true };
   }

@@ -6,13 +6,14 @@ import {
   ProviderConnectionConfig,
 } from './types';
 import { LinearTaskProvider } from './linear';
+import { JiraTaskProvider } from './jira';
 
 @Injectable()
 export class TaskProviderFactoryService implements ITaskProviderFactory {
   private readonly logger = new Logger(TaskProviderFactoryService.name);
   private readonly providers = new Map<string, TaskProvider>();
 
-  private readonly supportedProviders: Set<TaskProviderType> = new Set(['LINEAR']);
+  private readonly supportedProviders: Set<TaskProviderType> = new Set(['LINEAR', 'JIRA']);
 
   private getCacheKey(organizationId: string, providerType: TaskProviderType): string {
     return `${organizationId}:${providerType}`;
@@ -22,8 +23,8 @@ export class TaskProviderFactoryService implements ITaskProviderFactory {
     providerType: TaskProviderType,
     config: ProviderConnectionConfig,
   ): Promise<TaskProvider> {
-    // Linear credentials rotate via OAuth refresh/reconnect and should never use stale cached providers.
-    if (providerType === 'LINEAR') {
+    // OAuth credentials rotate via refresh/reconnect and should never use stale cached providers.
+    if (providerType === 'LINEAR' || providerType === 'JIRA') {
       return this.createProvider(providerType, config);
     }
 
@@ -63,8 +64,14 @@ export class TaskProviderFactoryService implements ITaskProviderFactory {
         return provider;
       }
 
-      case 'JIRA':
-        throw new Error('JIRA provider not yet implemented');
+      case 'JIRA': {
+        const jiraProvider = new JiraTaskProvider();
+        await jiraProvider.initialize(config);
+        if (config.providerWorkspaceId) {
+          jiraProvider.setCloudId(config.providerWorkspaceId);
+        }
+        return jiraProvider;
+      }
 
       case 'ASANA':
         throw new Error('ASANA provider not yet implemented');
