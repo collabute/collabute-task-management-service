@@ -120,4 +120,6 @@ export interface ProviderConnectionConfig {
   refreshToken?: string;
   tokenExpiresAt?: Date;
   webhookSecret?: string;
+  /** Provider-specific workspace ID (e.g., Jira cloudId, Linear org ID) */
+  providerWorkspaceId?: string;
 }

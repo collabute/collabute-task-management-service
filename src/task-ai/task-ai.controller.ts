@@ -1,0 +1,210 @@
+import {
+  Body,
+  Controller,
+  Get,
+  Logger,
+  Param,
+  Post,
+  Res,
+  UseGuards,
+} from '@nestjs/common';
+import type { Response } from 'express';
+import { CurrentUser, InternalAuthGuard, type RequestUser } from '../common';
+import { TaskAiService } from './task-ai.service';
+import {
+  TaskInsightRequestSchema,
+  TaskChatRequestSchema,
+  TaskListChatRequestSchema,
+} from './task-ai.types';
+
+@Controller('tasks')
+@UseGuards(InternalAuthGuard)
+export class TaskAiController {
+  private readonly logger = new Logger(TaskAiController.name);
+
+  constructor(private readonly taskAiService: TaskAiService) {}
+
+  /**
+   * Get persisted chat messages for a task.
+   * GET /tasks/:taskId/ai/messages
+   */
+  @Get(':taskId/ai/messages')
+  async getMessages(
+    @CurrentUser() user: RequestUser,
+    @Param('taskId') taskId: string,
+  ) {
+    this.logger.log(`Task messages request: task=${taskId}, user=${user.id}`);
+    const messages = await this.taskAiService.getMessages(taskId, user.id);
+    return { messages };
+  }
+
+  /**
+   * Generate an AI insight for a task.
+   * POST /tasks/:taskId/ai/insight
+   */
+  @Post(':taskId/ai/insight')
+  async getInsight(
+    @CurrentUser() user: RequestUser,
+    @Param('taskId') taskId: string,
+    @Body() body: unknown,
+  ) {
+    const parsed = TaskInsightRequestSchema.parse(body);
+    this.logger.log(
+      `Task insight request: task=${taskId}, provider=${parsed.providerType}, user=${user.id}`,
+    );
+
+    return this.taskAiService.getInsight(taskId);
+  }
+
+  /**
+   * Stream a task-list-level AI chat response.
+   * POST /tasks/ai/stream  (SSE)
+   */
+  @Post('ai/stream')
+  async streamTaskListChat(
+    @CurrentUser() user: RequestUser,
+    @Body() body: unknown,
+    @Res() res: Response,
+  ): Promise<void> {
+    const parsed = TaskListChatRequestSchema.parse(body);
+
+    this.logger.log(
+      `Task-list chat stream: provider=${parsed.providerType}, user=${user.id}`,
+    );
+
+    res.setHeader('Content-Type', 'text/event-stream');
+    res.setHeader('Cache-Control', 'no-cache');
+    res.setHeader('Connection', 'keep-alive');
+    res.setHeader('X-Accel-Buffering', 'no');
+    res.flushHeaders();
+
+    try {
+      const userContext = {
+        userId: user.id,
+        userEmail: (user as RequestUser & { email?: string }).email ?? 'unknown@example.com',
+        organizationId: user.organizationId,
+      };
+
+      const generator = this.taskAiService.streamTaskListChat(
+        parsed,
+        userContext,
+      );
+
+      for await (const event of generator) {
+        const data = JSON.stringify(event);
+        res.write(`data: ${data}\n\n`);
+
+        const resWithFlush = res as Response & { flush?: () => void };
+        if (typeof resWithFlush.flush === 'function') {
+          resWithFlush.flush();
+        }
+
+        if (event.type === 'error' || event.type === 'done') {
+          break;
+        }
+      }
+    } catch (error) {
+      const message =
+        error instanceof Error ? error.message : 'Unknown error';
+      this.logger.error(`Task-list chat stream error: ${message}`);
+      res.write(
+        `data: ${JSON.stringify({ type: 'error', error: message })}\n\n`,
+      );
+    } finally {
+      res.end();
+    }
+  }
+
+  /**
+   * Get persisted task-list chat messages.
+   * GET /tasks/ai/messages
+   */
+  @Get('ai/messages')
+  async getTaskListMessages(@CurrentUser() user: RequestUser) {
+    this.logger.log(`Task-list messages request: user=${user.id}`);
+    const messages = await this.taskAiService.getTaskListMessages(user.id);
+    return { messages };
+  }
+
+  /**
+   * Confirm or cancel a pending task action.
+   * POST /tasks/ai/confirm-action
+   */
+  @Post('ai/confirm-action')
+  async confirmAction(
+    @CurrentUser() user: RequestUser,
+    @Body() body: { pendingId: string; confirmed: boolean; modifications?: Record<string, unknown> },
+  ) {
+    this.logger.log(
+      `Task confirm-action: pendingId=${body.pendingId}, confirmed=${body.confirmed}, user=${user.id}`,
+    );
+
+    const userContext = {
+      userId: user.id,
+      userEmail: (user as RequestUser & { email?: string }).email ?? 'unknown@example.com',
+      organizationId: user.organizationId,
+    };
+
+    return this.taskAiService.confirmAction(
+      userContext,
+      body.pendingId,
+      body.confirmed,
+      body.modifications,
+    );
+  }
+
+  /**
+   * Stream a chat response scoped to a task.
+   * POST /tasks/:taskId/ai/stream  (SSE)
+   */
+  @Post(':taskId/ai/stream')
+  async streamChat(
+    @CurrentUser() user: RequestUser,
+    @Param('taskId') taskId: string,
+    @Body() body: unknown,
+    @Res() res: Response,
+  ): Promise<void> {
+    const parsed = TaskChatRequestSchema.parse({ ...body as Record<string, unknown>, taskId });
+
+    this.logger.log(
+      `Task chat stream: task=${taskId}, provider=${parsed.providerType}, user=${user.id}`,
+    );
+
+    // SSE headers
+    res.setHeader('Content-Type', 'text/event-stream');
+    res.setHeader('Cache-Control', 'no-cache');
+    res.setHeader('Connection', 'keep-alive');
+    res.setHeader('X-Accel-Buffering', 'no');
+    res.flushHeaders();
+
+    try {
+      const userContext = {
+        userId: user.id,
+        userEmail: (user as RequestUser & { email?: string }).email ?? 'unknown@example.com',
+        organizationId: user.organizationId,
+      };
+
+      const generator = this.taskAiService.streamChat(parsed, userContext);
+
+      for await (const event of generator) {
+        const data = JSON.stringify(event);
+        res.write(`data: ${data}\n\n`);
+
+        const resWithFlush = res as Response & { flush?: () => void };
+        if (typeof resWithFlush.flush === 'function') {
+          resWithFlush.flush();
+        }
+
+        if (event.type === 'error' || event.type === 'done') {
+          break;
+        }
+      }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Unknown error';
+      this.logger.error(`Task chat stream error: ${message}`);
+      res.write(`data: ${JSON.stringify({ type: 'error', error: message })}\n\n`);
+    } finally {
+      res.end();
+    }
+  }
+}

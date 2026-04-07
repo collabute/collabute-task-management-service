@@ -177,8 +177,12 @@ export class JiraApiService {
     const fields: Record<string, unknown> = {
       project: { id: input.projectId },
       summary: input.summary,
-      issuetype: { name: input.issueTypeName ?? 'Task' },
+      issuetype: { name: input.parentId ? 'Sub-task' : (input.issueTypeName ?? 'Task') },
     };
+
+    if (input.parentId) {
+      fields.parent = { id: input.parentId };
+    }
 
     if (input.description) {
       fields.description = {
@@ -259,7 +263,7 @@ export class JiraApiService {
       return await this.request<JiraIssue>(
         organizationId,
         'GET',
-        `/issue/${issueId}?fields=summary,description,status,priority,assignee,reporter,duedate,created,updated,issuetype,parent`,
+        `/issue/${issueId}?fields=summary,description,status,priority,assignee,reporter,duedate,created,updated,issuetype,parent,project`,
       );
     } catch {
       return null;
@@ -291,6 +295,33 @@ export class JiraApiService {
 
     this.logger.log(`Added comment to Jira issue ${issueId}`);
     return result;
+  }
+
+  async getSubTasks(organizationId: string, issueKey: string): Promise<JiraIssue[]> {
+    const jql = `parent = "${issueKey}"`;
+    const fields = 'summary,status,priority,assignee,issuetype,parent';
+    const data = await this.request<{ issues: JiraIssue[] }>(
+      organizationId,
+      'GET',
+      `/search?jql=${encodeURIComponent(jql)}&fields=${fields}&maxResults=50`,
+    );
+    return data.issues ?? [];
+  }
+
+  async getSiteUrl(organizationId: string): Promise<string | null> {
+    const [site] = await this.drizzle.db
+      .select({ siteUrl: jiraSites.jiraSiteUrl })
+      .from(jiraSites)
+      .where(eq(jiraSites.organizationId, organizationId))
+      .limit(1);
+
+    return site?.siteUrl ?? null;
+  }
+
+  async getIssueUrl(organizationId: string, issueKey: string): Promise<string | null> {
+    const siteUrl = await this.getSiteUrl(organizationId);
+    if (!siteUrl) return null;
+    return `${siteUrl}/browse/${issueKey}`;
   }
 
   async getWorkspaceStatus(organizationId: string): Promise<JiraWorkspaceStatus> {

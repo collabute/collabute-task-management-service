@@ -2,7 +2,7 @@ import { Global, Module } from '@nestjs/common';
 import { APP_GUARD } from '@nestjs/core';
 import { ConfigModule } from '@nestjs/config';
 import { InternalAuthGuard } from './guards';
-import { TokenEncryptionService, LinearTokenService } from './services';
+import { TokenEncryptionService, LinearTokenService, JiraTokenService } from './services';
 
 @Global()
 @Module({
@@ -10,11 +10,12 @@ import { TokenEncryptionService, LinearTokenService } from './services';
   providers: [
     TokenEncryptionService,
     LinearTokenService,
+    JiraTokenService,
     {
       provide: APP_GUARD,
       useClass: InternalAuthGuard,
     },
   ],
-  exports: [TokenEncryptionService, LinearTokenService],
+  exports: [TokenEncryptionService, LinearTokenService, JiraTokenService],
 })
 export class CommonModule {}
