@@ -1,19 +1,13 @@
-import {
-  Body,
-  Controller,
-  Get,
-  Logger,
-  Param,
-  Post,
-  Res,
-  UseGuards,
-} from '@nestjs/common';
+import { Body, Controller, Get, Logger, Param, Post, Res, UseGuards } from '@nestjs/common';
 import type { Response } from 'express';
-import { CurrentUser, InternalAuthGuard, type RequestUser } from '../common';
+import { CurrentUser, InternalAuthGuard, type RequestUser, ZodValidationPipe } from '../common';
 import { TaskAiService } from './task-ai.service';
 import {
+  type TaskChatBody,
+  type TaskInsightRequest,
+  type TaskListChatRequest,
   TaskInsightRequestSchema,
-  TaskChatRequestSchema,
+  TaskChatBodySchema,
   TaskListChatRequestSchema,
 } from './task-ai.types';
 
@@ -29,10 +23,7 @@ export class TaskAiController {
    * GET /tasks/:taskId/ai/messages
    */
   @Get(':taskId/ai/messages')
-  async getMessages(
-    @CurrentUser() user: RequestUser,
-    @Param('taskId') taskId: string,
-  ) {
+  async getMessages(@CurrentUser() user: RequestUser, @Param('taskId') taskId: string) {
     this.logger.log(`Task messages request: task=${taskId}, user=${user.id}`);
     const messages = await this.taskAiService.getMessages(taskId, user.id);
     return { messages };
@@ -46,9 +37,9 @@ export class TaskAiController {
   async getInsight(
     @CurrentUser() user: RequestUser,
     @Param('taskId') taskId: string,
-    @Body() body: unknown,
+    @Body(new ZodValidationPipe(TaskInsightRequestSchema))
+    parsed: TaskInsightRequest,
   ) {
-    const parsed = TaskInsightRequestSchema.parse(body);
     this.logger.log(
       `Task insight request: task=${taskId}, provider=${parsed.providerType}, user=${user.id}`,
     );
@@ -63,14 +54,11 @@ export class TaskAiController {
   @Post('ai/stream')
   async streamTaskListChat(
     @CurrentUser() user: RequestUser,
-    @Body() body: unknown,
+    @Body(new ZodValidationPipe(TaskListChatRequestSchema))
+    parsed: TaskListChatRequest,
     @Res() res: Response,
   ): Promise<void> {
-    const parsed = TaskListChatRequestSchema.parse(body);
-
-    this.logger.log(
-      `Task-list chat stream: provider=${parsed.providerType}, user=${user.id}`,
-    );
+    this.logger.log(`Task-list chat stream: provider=${parsed.providerType}, user=${user.id}`);
 
     res.setHeader('Content-Type', 'text/event-stream');
     res.setHeader('Cache-Control', 'no-cache');
@@ -85,10 +73,7 @@ export class TaskAiController {
         organizationId: user.organizationId,
       };
 
-      const generator = this.taskAiService.streamTaskListChat(
-        parsed,
-        userContext,
-      );
+      const generator = this.taskAiService.streamTaskListChat(parsed, userContext);
 
       for await (const event of generator) {
         const data = JSON.stringify(event);
@@ -104,12 +89,9 @@ export class TaskAiController {
         }
       }
     } catch (error) {
-      const message =
-        error instanceof Error ? error.message : 'Unknown error';
+      const message = error instanceof Error ? error.message : 'Unknown error';
       this.logger.error(`Task-list chat stream error: ${message}`);
-      res.write(
-        `data: ${JSON.stringify({ type: 'error', error: message })}\n\n`,
-      );
+      res.write(`data: ${JSON.stringify({ type: 'error', error: message })}\n\n`);
     } finally {
       res.end();
     }
@@ -133,7 +115,11 @@ export class TaskAiController {
   @Post('ai/confirm-action')
   async confirmAction(
     @CurrentUser() user: RequestUser,
-    @Body() body: { pendingId: string; confirmed: boolean; modifications?: Record<string, unknown> },
+    @Body() body: {
+      pendingId: string;
+      confirmed: boolean;
+      modifications?: Record<string, unknown>;
+    },
   ) {
     this.logger.log(
       `Task confirm-action: pendingId=${body.pendingId}, confirmed=${body.confirmed}, user=${user.id}`,
@@ -161,10 +147,11 @@ export class TaskAiController {
   async streamChat(
     @CurrentUser() user: RequestUser,
     @Param('taskId') taskId: string,
-    @Body() body: unknown,
+    @Body(new ZodValidationPipe(TaskChatBodySchema))
+    body: TaskChatBody,
     @Res() res: Response,
   ): Promise<void> {
-    const parsed = TaskChatRequestSchema.parse({ ...body as Record<string, unknown>, taskId });
+    const parsed = { ...body, taskId };
 
     this.logger.log(
       `Task chat stream: task=${taskId}, provider=${parsed.providerType}, user=${user.id}`,
