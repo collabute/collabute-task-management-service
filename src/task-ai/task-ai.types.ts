@@ -11,12 +11,53 @@ export const TaskInsightRequestSchema = z.object({
 
 export type TaskInsightRequest = z.infer<typeof TaskInsightRequestSchema>;
 
-const RetrievalConfigSchema = z.object({
-  mode: z.enum(['auto', 'always', 'never']).default('auto'),
-  surface: z.string().optional(),
-  maxChunks: z.number().optional(),
-  taskId: z.string().optional(),
-}).optional();
+const LegacyRetrievalConfigSchema = z
+  .object({
+    mode: z.enum(['auto', 'always', 'never']).default('auto'),
+    surface: z.string().optional(),
+    maxChunks: z.number().int().positive().optional(),
+    taskId: z.string().optional(),
+  })
+  .passthrough();
+
+const MemoryFirstRetrievalConfigSchema = z
+  .object({
+    mode: z.literal('memory_first'),
+    contextScope: z.enum(['home', 'meeting', 'task', 'task-list']),
+    query: z.string().trim().min(1),
+    meetingId: z.string().trim().min(1).optional(),
+    taskId: z.string().trim().min(1).optional(),
+    thresholds: z.object({
+      minScoreToAnswer: z.number().min(0).max(1),
+      minItemsToSkipFallback: z.number().int().min(1),
+    }),
+    limits: z.object({
+      memoryTopK: z.number().int().min(1).max(50),
+      fallbackTopK: z.number().int().min(1).max(50),
+    }),
+  })
+  .superRefine((value, ctx) => {
+    if (value.contextScope === 'meeting' && !value.meetingId) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['meetingId'],
+        message: 'meetingId is required when contextScope is "meeting"',
+      });
+    }
+
+    if (value.contextScope === 'task' && !value.taskId) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['taskId'],
+        message: 'taskId is required when contextScope is "task"',
+      });
+    }
+  })
+  .passthrough();
+
+const RetrievalConfigSchema = z
+  .union([MemoryFirstRetrievalConfigSchema, LegacyRetrievalConfigSchema])
+  .optional();
 
 export const TaskChatRequestSchema = z.object({
   taskId: z.string().min(1),
@@ -30,6 +71,8 @@ export const TaskChatRequestSchema = z.object({
 });
 
 export type TaskChatRequest = z.infer<typeof TaskChatRequestSchema>;
+export const TaskChatBodySchema = TaskChatRequestSchema.omit({ taskId: true });
+export type TaskChatBody = z.infer<typeof TaskChatBodySchema>;
 
 // ── Task-list-level chat (no specific taskId) ───────────────
 
