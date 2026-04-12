@@ -29,7 +29,7 @@ import {
 } from './pending-action.types';
 import type { NormalizedTaskPriority, NormalizedTaskStatus, TaskProviderType } from '../providers/types';
 
-const DEFAULT_MODEL = 'anthropic/claude-haiku-4.5';
+const DEFAULT_MODEL = 'openai/gpt-5.4-mini';
 const MAX_COMMENTS = 10;
 const MAX_HISTORY = 20;
 const STALE_THRESHOLD_MS = 7 * 24 * 60 * 60 * 1000; // 7 days

@@ -29,7 +29,7 @@ import { ExternalTasksService } from '../external-tasks/external-tasks.service';
 import { ContextPublisherService } from '../context-graph/context-publisher.service';
 import { GatewayMemoryClient } from '../common';
 
-const DEFAULT_MODEL = 'anthropic/claude-haiku-4.5';
+const DEFAULT_MODEL = 'openai/gpt-5.4-mini';
 
 // Zod schema for structured output
 const EnhancedAISuggestionSchema = z.object({
