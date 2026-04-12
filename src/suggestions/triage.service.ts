@@ -9,7 +9,7 @@ import { taskSuggestions } from '../database/schema';
 import { LinearApiService } from '../linear/linear-api.service';
 import { GatewayMemoryClient } from '../common';
 
-const DEFAULT_MODEL = 'anthropic/claude-haiku-4.5';
+const DEFAULT_MODEL = 'openai/gpt-5.4-mini';
 
 // Zod schema for structured output
 const TriageResultSchema = z.object({

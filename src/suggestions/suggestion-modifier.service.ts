@@ -24,7 +24,7 @@ import { SuggestionsService } from './suggestions.service';
 import { TriageService } from './triage.service';
 import type { ModifySuggestionInput, SuggestionWithDetails } from './suggestion.types';
 
-const DEFAULT_MODEL = 'anthropic/claude-haiku-4.5';
+const DEFAULT_MODEL = 'openai/gpt-5.4-mini';
 const LINEAR_RECONNECT_REQUIRED_CODE = 'LINEAR_RECONNECT_REQUIRED';
 const PRIORITY_VALUES: [NormalizedTaskPriority, ...NormalizedTaskPriority[]] = [
   'NONE',

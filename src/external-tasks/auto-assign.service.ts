@@ -4,7 +4,7 @@ import { z } from 'zod';
 import { VercelAiService, type LlmAnalyticsContext } from '../ai/vercel-ai.service';
 import { PosthogAnalyticsService } from '../ai/posthog-analytics.service';
 
-const DEFAULT_MODEL = 'anthropic/claude-haiku-4.5';
+const DEFAULT_MODEL = 'openai/gpt-5.4-mini';
 
 const AssigneeSuggestionSchema = z.object({
   memberExternalId: z.string().describe('The exact external ID of the team member from the list'),
