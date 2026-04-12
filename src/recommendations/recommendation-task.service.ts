@@ -8,7 +8,7 @@ import { DrizzleService } from '../database/drizzle.service';
 import { taskSuggestions } from '../database/schema/suggestions';
 import type { ConfidenceFactors } from '../database/schema/suggestions';
 
-const DEFAULT_MODEL = 'anthropic/claude-haiku-4.5';
+const DEFAULT_MODEL = 'openai/gpt-5.4-mini';
 
 // Zod schema for structured output
 const GeneratedTaskSuggestionSchema = z.object({
