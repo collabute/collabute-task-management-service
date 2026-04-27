@@ -124,7 +124,15 @@ export interface TaskInsightResponse {
 }
 
 export interface TaskChatStreamEvent {
-  type: 'chunk' | 'done' | 'error' | 'tool_call' | 'tool_result' | 'step' | 'retrieval_summary';
+  type:
+    | 'chunk'
+    | 'done'
+    | 'error'
+    | 'tool_call'
+    | 'tool_result'
+    | 'step'
+    | 'retrieval_summary'
+    | 'conversation_id';
   content?: string;
   error?: string;
   toolCall?: {
@@ -141,6 +149,10 @@ export interface TaskChatStreamEvent {
     sources: string[];
     confidence: number;
   };
+  // Emitted once at stream start so clients can capture the id before any
+  // chunk/tool event. The same id is also carried on `done.content` for
+  // back-compat with the desktop client.
+  conversationId?: string;
 }
 
 // ── Internal context ────────────────────────────────────────

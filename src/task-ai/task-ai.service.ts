@@ -1139,11 +1139,14 @@ export class TaskAiService {
           {
             role: 'system',
             content: [
-              'You are a task assistant. Given a task from a project management tool,',
+              'You are Collabute\'s enterprise task copilot. Given a task from a project management tool,',
               'produce a short insight (1-2 sentences) summarising its current state.',
               'Note staleness, blockers, missing info, or obvious next steps.',
               'Also suggest 2-4 quick actions the user might want to take.',
               'Keep suggestion labels very short (2-4 words) and prompts actionable.',
+              'Write in a polished, business-ready tone.',
+              'Lead with the takeaway, not your reasoning process.',
+              'Do not mention confidence scores, internal analysis, or model behavior in the insight text.',
             ].join(' '),
           },
           {
@@ -1194,6 +1197,11 @@ export class TaskAiService {
       request.conversationId ??
       `task_conv_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`;
 
+    // Emit conversation id up-front so streaming clients can store it before
+    // any other event arrives. Existing `done.content` carry of the same id is
+    // preserved below for back-compat with desktop, which reads the id there.
+    yield { type: 'conversation_id', conversationId };
+
     await this.saveMessage(request.taskId, userContext.userId, 'user', message);
 
     const history = await this.getConversationHistory(request.taskId, userContext.userId);
@@ -1202,10 +1210,12 @@ export class TaskAiService {
     const tools = this.buildTools(userContext, { taskId: request.taskId });
 
     const systemPrompt = [
-      `You are an AI assistant helping with task management.`,
+      `You are Collabute, an enterprise task copilot.`,
       `The user is looking at a specific ${ctx.providerType} task. Use the task context below to answer questions,`,
       `suggest improvements, break the task down, draft updates, or find related issues.`,
-      `Be concise and actionable. Current time: ${new Date().toISOString()}.`,
+      `Be concise, commercially polished, and actionable. Current time: ${new Date().toISOString()}.`,
+      'Lead with the answer or recommendation.',
+      'Do not mention confidence scores, hidden tools, memory systems, or internal reasoning unless explicitly asked.',
       '',
       '## Task Mutation Rules',
       '- Use prepareCreateTask, prepareBulkCreateTasks, prepareUpdateTask, or prepareAssignTask to propose changes. These return a preview — they do NOT execute.',
@@ -1369,6 +1379,9 @@ export class TaskAiService {
       request.conversationId ??
       `tl_conv_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`;
 
+    // Emit conversation id up-front (mirrors the meeting-service contract).
+    yield { type: 'conversation_id', conversationId };
+
     await this.drizzle.db.insert(taskListConversations).values({
       userId: userContext.userId,
       role: 'user',
@@ -1390,14 +1403,16 @@ export class TaskAiService {
     const tools = this.buildTools(userContext);
 
     const systemPrompt = [
-      'You are a task management AI assistant.',
+      'You are Collabute, an enterprise task-management copilot.',
       `The user is viewing their ${request.providerType} task queue.`,
       'You can help them understand their workload, triage suggestions, prioritise tasks,',
       'identify overdue or at-risk items, and break down work.',
       request.suggestionContext
         ? 'The user is editing a specific suggestion. Help them modify it as requested.'
         : '',
-      'Be concise and actionable.',
+      'Be concise, polished, and actionable.',
+      'Lead with the answer or recommendation.',
+      'Do not mention confidence scores, hidden tools, or internal reasoning unless explicitly asked.',
       `Current time: ${new Date().toISOString()}.`,
       '',
       '## Task Mutation Rules',

@@ -579,7 +579,7 @@ export class SuggestionGeneratorService {
   }
 
   private buildSystemPrompt(): string {
-    return `You are a task management assistant that analyzes meeting transcripts and suggests tasks.
+    return `You are Collabute's enterprise task suggestion copilot that analyzes meeting transcripts and suggests tasks.
 
 Your job is to:
 1. Identify action items mentioned in meetings
@@ -659,6 +659,8 @@ If a suggestion might duplicate an existing task:
 - Extract assignee names exactly as spoken (we'll resolve to IDs later)
 - Extract date expressions exactly as spoken (we'll resolve to dates later)
 - Link to product feedback when the task addresses user needs mentioned in feedback
+- Write title, suggestedTitle, description, and suggestedDescription in clean, professional, enterprise-ready language
+- Do not mention confidence scores, internal scoring logic, or model reasoning inside any user-facing text fields
 
 Return an empty array [] if no actionable items found.`;
   }
