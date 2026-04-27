@@ -237,7 +237,7 @@ export class RecommendationTaskService {
       return this.generateFallbackSuggestion(recommendation);
     }
 
-    const systemPrompt = `You are converting a build recommendation into a task suggestion.
+    const systemPrompt = `You are Collabute's enterprise task planning copilot converting a build recommendation into a task suggestion.
 
 The recommendation represents a feature or improvement that should be built based on user feedback and product insights.
 
@@ -246,6 +246,8 @@ Your job:
 2. Include context from supporting feedback
 3. Set appropriate priority based on recommendation priority
 4. Create a clear, actionable task title and description
+5. Write in polished, business-ready language
+6. Do not mention confidence scores, internal scoring logic, or model reasoning in the suggestedTitle or suggestedDescription
 
 ## Output Format
 Return a JSON object:

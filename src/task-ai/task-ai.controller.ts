@@ -65,6 +65,12 @@ export class TaskAiController {
     res.setHeader('Connection', 'keep-alive');
     res.setHeader('X-Accel-Buffering', 'no');
     res.flushHeaders();
+    // Disable Nagle on the underlying socket so each SSE chunk (often 1–10
+    // chars per LLM token) is sent as its own TCP packet. Without this, the
+    // kernel coalesces small writes for ~200ms and the client renders the
+    // whole reply in one burst at the end. Express's `res.flush()` is a
+    // no-op here (no compression middleware), so socket-level fix is needed.
+    res.socket?.setNoDelay(true);
 
     try {
       const userContext = {
@@ -163,6 +169,12 @@ export class TaskAiController {
     res.setHeader('Connection', 'keep-alive');
     res.setHeader('X-Accel-Buffering', 'no');
     res.flushHeaders();
+    // Disable Nagle on the underlying socket so each SSE chunk (often 1–10
+    // chars per LLM token) is sent as its own TCP packet. Without this, the
+    // kernel coalesces small writes for ~200ms and the client renders the
+    // whole reply in one burst at the end. Express's `res.flush()` is a
+    // no-op here (no compression middleware), so socket-level fix is needed.
+    res.socket?.setNoDelay(true);
 
     try {
       const userContext = {
