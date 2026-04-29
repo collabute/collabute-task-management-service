@@ -56,12 +56,12 @@ export class WebhookService {
       };
     }
 
-    // Verify signature if webhook secret is configured
-    if (connection.webhookSecret) {
-      const isValid = this.verifyLinearSignature(rawBody, signature, connection.webhookSecret);
-      if (!isValid) {
-        throw new BadRequestException('Invalid webhook signature');
-      }
+    if (!connection.webhookSecret || !signature) {
+      throw new BadRequestException('Missing Linear webhook signature configuration');
+    }
+    const isValid = this.verifyLinearSignature(rawBody, signature, connection.webhookSecret);
+    if (!isValid) {
+      throw new BadRequestException('Invalid webhook signature');
     }
 
     // Route to appropriate handler based on event type

@@ -58,6 +58,14 @@ export const envSchema = z.object({
   // Inngest
   INNGEST_EVENT_KEY: z.string().optional(),
   INNGEST_SIGNING_KEY: z.string().optional(),
+}).superRefine((env, ctx) => {
+  if (env.NODE_ENV === 'production' && !env.INTERNAL_SERVICE_KEY) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ['INTERNAL_SERVICE_KEY'],
+      message: 'INTERNAL_SERVICE_KEY is required in production',
+    });
+  }
 });
 
 export type EnvConfig = z.infer<typeof envSchema>;

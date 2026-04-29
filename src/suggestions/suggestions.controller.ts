@@ -227,14 +227,16 @@ export class SuggestionsController {
     @Body() body: ApproveSuggestionBody = {},
   ) {
     // User comes from X-User-ID (gateway injects from Bearer token). Same pattern as external-tasks, linear.
-    const userId = body.userId ?? user?.id;
-    if (!userId) {
+    const userId = user?.id;
+    const organizationId = user?.organizationId;
+    if (!userId || !organizationId) {
       throw new BadRequestException('Missing user context');
     }
 
     const result = await this.executorService.approve({
       suggestionId: id,
       userId,
+      organizationId,
       modifications: body.modifications
         ? {
             ...body.modifications,
@@ -254,14 +256,16 @@ export class SuggestionsController {
     @Body() body: RejectSuggestionBody = {},
   ) {
     // User comes from X-User-ID (gateway injects from Bearer token). Same pattern as external-tasks, linear.
-    const userId = body.userId ?? user?.id;
-    if (!userId) {
+    const userId = user?.id;
+    const organizationId = user?.organizationId;
+    if (!userId || !organizationId) {
       throw new BadRequestException('Missing user context');
     }
 
     await this.executorService.reject({
       suggestionId: id,
       userId,
+      organizationId,
       reason: body.reason,
     });
 
@@ -307,7 +311,7 @@ export class SuggestionsController {
     user: RequestUser | undefined,
     body: ModifySuggestionBody,
   ) {
-    const userId = user?.id ?? body.userId;
+    const userId = user?.id;
     if (!userId) {
       throw new BadRequestException('Missing user context');
     }

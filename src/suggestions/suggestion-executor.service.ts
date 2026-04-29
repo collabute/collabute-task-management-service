@@ -1,5 +1,5 @@
 import { Injectable, Logger, NotFoundException } from '@nestjs/common';
-import { eq } from 'drizzle-orm';
+import { and, eq } from 'drizzle-orm';
 import { DrizzleService } from '../database/drizzle.service';
 import {
   taskSuggestions,
@@ -32,7 +32,7 @@ export class SuggestionExecutorService {
   ) {}
 
   async approve(input: ApproveSuggestionInput): Promise<SuggestionExecutionResult> {
-    const suggestion = await this.getSuggestion(input.suggestionId);
+    const suggestion = await this.getSuggestion(input.suggestionId, input.organizationId);
 
     if (!suggestion) {
       throw new NotFoundException(`Suggestion ${input.suggestionId} not found`);
@@ -114,7 +114,7 @@ export class SuggestionExecutorService {
   }
 
   async reject(input: RejectSuggestionInput): Promise<void> {
-    const suggestion = await this.getSuggestion(input.suggestionId);
+    const suggestion = await this.getSuggestion(input.suggestionId, input.organizationId);
 
     if (!suggestion) {
       throw new NotFoundException(`Suggestion ${input.suggestionId} not found`);
@@ -284,11 +284,11 @@ export class SuggestionExecutorService {
     }
   }
 
-  private async getSuggestion(id: string) {
+  private async getSuggestion(id: string, organizationId: string) {
     const [suggestion] = await this.drizzle.db
       .select()
       .from(taskSuggestions)
-      .where(eq(taskSuggestions.id, id))
+      .where(and(eq(taskSuggestions.id, id), eq(taskSuggestions.organizationId, organizationId)))
       .limit(1);
     return suggestion;
   }

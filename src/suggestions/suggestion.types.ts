@@ -127,6 +127,7 @@ export interface SuggestionExecutionResult {
 export interface ApproveSuggestionInput {
   suggestionId: string;
   userId: string;
+  organizationId: string;
   modifications?: {
     title?: string;
     description?: string;
@@ -139,6 +140,7 @@ export interface ApproveSuggestionInput {
 export interface RejectSuggestionInput {
   suggestionId: string;
   userId: string;
+  organizationId: string;
   reason?: string;
 }
 

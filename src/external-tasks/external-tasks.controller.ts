@@ -187,8 +187,8 @@ export class ExternalTasksController {
   }
 
   @Get(':id')
-  async getTask(@Param('id') id: string) {
-    const task = await this.externalTasksService.getTask(id);
+  async getTask(@CurrentUser() user: RequestUser, @Param('id') id: string) {
+    const task = await this.externalTasksService.getTask(id, user.organizationId);
     if (!task) {
       return { error: 'Task not found' };
     }
@@ -268,18 +268,23 @@ export class ExternalTasksController {
 
   @Patch(':id')
   async updateTask(
+    @CurrentUser() user: RequestUser,
     @Param('id') id: string,
     @Body(new ZodValidationPipe(UpdateTaskSchema))
     body: z.infer<typeof UpdateTaskSchema>,
   ) {
-    const task = await this.externalTasksService.updateInProvider(id, {
-      title: body.title,
-      description: body.description,
-      status: body.status as NormalizedTaskStatus | undefined,
-      priority: body.priority,
-      assigneeExternalId: body.assigneeExternalId ?? undefined,
-      dueDate: body.dueDate === null ? null : body.dueDate ? new Date(body.dueDate) : undefined,
-    });
+    const task = await this.externalTasksService.updateInProvider(
+      id,
+      user.organizationId,
+      {
+        title: body.title,
+        description: body.description,
+        status: body.status as NormalizedTaskStatus | undefined,
+        priority: body.priority,
+        assigneeExternalId: body.assigneeExternalId ?? undefined,
+        dueDate: body.dueDate === null ? null : body.dueDate ? new Date(body.dueDate) : undefined,
+      },
+    );
 
     return { task };
   }

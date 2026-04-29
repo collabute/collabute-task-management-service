@@ -55,7 +55,7 @@ export class LinearSyncService {
       })
       .from(tasks)
       .leftJoin(meetings, eq(tasks.meetingId, meetings.id))
-      .where(eq(tasks.id, taskId))
+      .where(and(eq(tasks.id, taskId), eq(meetings.organizationId, organizationId)))
       .limit(1);
     if (!task) throw new BadRequestException('Task not found');
 
@@ -187,22 +187,25 @@ export class LinearSyncService {
     const [syncRecord] = await this.drizzle.db
       .select()
       .from(taskLinearIssues)
-      .where(eq(taskLinearIssues.taskId, taskId))
+      .innerJoin(tasks, eq(taskLinearIssues.taskId, tasks.id))
+      .innerJoin(meetings, eq(tasks.meetingId, meetings.id))
+      .where(and(eq(taskLinearIssues.taskId, taskId), eq(meetings.organizationId, organizationId)))
       .limit(1);
     if (!syncRecord) throw new BadRequestException('No sync record found for this task');
-    if (syncRecord.syncStatus === 'SYNCED') {
+    const sync = syncRecord.task_linear_issues;
+    if (sync.syncStatus === 'SYNCED') {
       return {
         taskId,
-        linearIssueId: syncRecord.linearIssueId ?? '',
-        linearIssueKey: syncRecord.linearIssueKey ?? '',
-        linearIssueUrl: syncRecord.linearIssueUrl ?? '',
+        linearIssueId: sync.linearIssueId ?? '',
+        linearIssueKey: sync.linearIssueKey ?? '',
+        linearIssueUrl: sync.linearIssueUrl ?? '',
         syncStatus: 'SYNCED',
       };
     }
     const [workspace] = await this.drizzle.db
       .select()
       .from(linearWorkspaces)
-      .where(eq(linearWorkspaces.id, syncRecord.workspaceId))
+      .where(and(eq(linearWorkspaces.id, sync.workspaceId), eq(linearWorkspaces.organizationId, organizationId)))
       .limit(1);
     return this.syncTaskToLinear(organizationId, taskId, workspace?.defaultTeamId ?? undefined);
   }

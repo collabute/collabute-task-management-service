@@ -44,7 +44,7 @@ export class TaskAiController {
       `Task insight request: task=${taskId}, provider=${parsed.providerType}, user=${user.id}`,
     );
 
-    return this.taskAiService.getInsight(taskId);
+    return this.taskAiService.getInsight(taskId, user.organizationId);
   }
 
   /**
