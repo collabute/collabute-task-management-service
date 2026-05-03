@@ -6,11 +6,12 @@ import { AiModule } from '../ai/ai.module';
 import { ExternalTasksModule } from '../external-tasks';
 import { RedisModule } from '../redis';
 import { GatewayMemoryClient } from '../common/clients/gateway-memory.client';
+import { McpToolBridgeClient } from '../common/clients/mcp-tool-bridge.client';
 
 @Module({
   imports: [CommonModule, AiModule, ExternalTasksModule, RedisModule],
   controllers: [TaskAiController],
-  providers: [TaskAiService, GatewayMemoryClient],
+  providers: [TaskAiService, GatewayMemoryClient, McpToolBridgeClient],
   exports: [TaskAiService],
 })
 export class TaskAiModule {}

@@ -70,6 +70,13 @@ export interface LinearUser {
   active: boolean;
 }
 
+export interface LinearTeamMember {
+  linearUserId: string;
+  displayName: string;
+  email?: string;
+  platformUserId?: string;
+}
+
 export interface LinearIssue {
   id: string;
   identifier: string;
