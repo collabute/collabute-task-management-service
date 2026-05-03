@@ -59,10 +59,21 @@ const RetrievalConfigSchema = z
   .union([MemoryFirstRetrievalConfigSchema, LegacyRetrievalConfigSchema])
   .optional();
 
+const ProviderContextSchema = z
+  .object({
+    posthog: z
+      .object({
+        projectId: z.string().min(1).optional(),
+      })
+      .optional(),
+  })
+  .optional();
+
 export const TaskChatRequestSchema = z.object({
   taskId: z.string().min(1),
   message: z.string().max(2000).optional(),
   conversationId: z.string().optional(),
+  providerContext: ProviderContextSchema,
   providerType: z
     .string()
     .transform((s) => s.toUpperCase())
@@ -97,6 +108,7 @@ const SuggestionSummarySchema = z.object({
 export const TaskListChatRequestSchema = z.object({
   message: z.string().min(1).max(4000),
   conversationId: z.string().optional(),
+  providerContext: ProviderContextSchema,
   providerType: z
     .string()
     .transform((s) => s.toUpperCase())
