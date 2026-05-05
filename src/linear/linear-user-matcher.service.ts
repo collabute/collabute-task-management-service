@@ -2,8 +2,7 @@ import { Injectable, Logger } from '@nestjs/common';
 import { and, eq } from 'drizzle-orm';
 import { DrizzleService, linearIdentities, linearWorkspaces, users, members } from '../database';
 import { LinearApiService } from './linear-api.service';
-import type { LinearUserMatchResult } from './linear.types';
-import type { LinearTeamMember } from '../suggestions/suggestion.types';
+import type { LinearTeamMember, LinearUserMatchResult } from './linear.types';
 
 @Injectable()
 export class LinearUserMatcherService {

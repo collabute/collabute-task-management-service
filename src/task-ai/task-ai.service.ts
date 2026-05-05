@@ -11,6 +11,7 @@ import { taskListConversations } from '../database/schema/task-list-conversation
 import { ExternalTasksService } from '../external-tasks/external-tasks.service';
 import { RedisService } from '../redis/redis.service';
 import { GatewayMemoryClient } from '../common/clients/gateway-memory.client';
+import { McpToolBridgeClient } from '../common/clients/mcp-tool-bridge.client';
 import type {
   TaskContext,
   TaskInsightResponse,
@@ -64,6 +65,7 @@ export class TaskAiService {
     private readonly externalTasksService: ExternalTasksService,
     private readonly redis: RedisService,
     private readonly gatewayMemory: GatewayMemoryClient,
+    private readonly mcpToolBridge: McpToolBridgeClient,
   ) {}
 
   // ══════════════════════════════════════════════════════════════
@@ -214,7 +216,7 @@ export class TaskAiService {
 
   private buildTools(
     userContext: UserContext,
-    sessionContext?: { meetingId?: string; taskId?: string },
+    sessionContext?: { meetingId?: string; taskId?: string; posthogProjectId?: string },
   ): Record<string, ToolDefinition> {
     return {
       fetchWorkspaceContext: {
@@ -519,6 +521,11 @@ export class TaskAiService {
           return this.executeConfirmAction(userContext, args as Record<string, unknown>);
         },
       },
+
+      ...this.mcpToolBridge.buildPosthogTools({
+        ...userContext,
+        posthogProjectId: sessionContext?.posthogProjectId,
+      }),
     };
   }
 
@@ -1215,7 +1222,10 @@ export class TaskAiService {
     const history = await this.getConversationHistory(request.taskId, userContext.userId);
     const priorHistory = history.slice(0, -1);
 
-    const tools = this.buildTools(userContext, { taskId: request.taskId });
+    const tools = this.buildTools(userContext, {
+      taskId: request.taskId,
+      posthogProjectId: request.providerContext?.posthog?.projectId,
+    });
 
     const systemPrompt = [
       `You are Collabute, an enterprise task copilot.`,
@@ -1224,11 +1234,22 @@ export class TaskAiService {
       `Be concise, commercially polished, and actionable. Current time: ${new Date().toISOString()}.`,
       'Lead with the answer or recommendation.',
       'Do not mention confidence scores, hidden tools, memory systems, or internal reasoning unless explicitly asked.',
+      'Use fetchWorkspaceContext first when workspace memory can help, then use PostHog tools only for live analytics, dashboard, error, web analytics, or LLM cost evidence.',
       '',
       '## Task Mutation Rules',
       '- Use prepareCreateTask, prepareBulkCreateTasks, prepareUpdateTask, or prepareAssignTask to propose changes. These return a preview — they do NOT execute.',
       '- NEVER call confirmAction yourself. The user will confirm or cancel in the UI.',
       '- After calling a prepare tool, tell the user what you prepared and ask them to review it in the card below.',
+      '',
+      '## PostHog Rules',
+      '- PostHog tools are read-only. Do not ask for API keys.',
+      '- Use posthogListProjects before project-scoped tools when no PostHog projectId is known.',
+      '- If exactly one project is available, use its id for the current request. If multiple projects are available and the user did not name one, ask which project to use.',
+      '- For latest status or project health, do not rely on posthogProjectStatus; it only verifies project metadata/access. Use web analytics, errors, insights, and analytics query tools for live product signals.',
+      '- If PostHog returns a connect prompt, surface it plainly and stop provider-specific analysis.',
+      '- If PostHog returns a tool_error, say the specific query/tool failed and try one simpler PostHog tool if available; do not say PostHog is disconnected unless the tool returned a connect prompt.',
+      '- For source/referrer traffic comparisons, prefer posthogRunQuery over posthogAskAnalytics so the answer comes from exact query results.',
+      '- Include this task key or title in PostHog analytics/error queries when it helps correlate evidence.',
       '',
       `---\nTask Context:\n${contextBlock}\n---`,
     ].join('\n');
@@ -1408,7 +1429,9 @@ export class TaskAiService {
 
     const priorHistory = history.slice(0, -1);
 
-    const tools = this.buildTools(userContext);
+    const tools = this.buildTools(userContext, {
+      posthogProjectId: request.providerContext?.posthog?.projectId,
+    });
 
     const systemPrompt = [
       'You are Collabute, an enterprise task-management copilot.',
@@ -1421,12 +1444,23 @@ export class TaskAiService {
       'Be concise, polished, and actionable.',
       'Lead with the answer or recommendation.',
       'Do not mention confidence scores, hidden tools, or internal reasoning unless explicitly asked.',
+      'Use fetchWorkspaceContext first when workspace memory can help, then use PostHog tools only for live analytics, dashboard, error, web analytics, or LLM cost evidence.',
       `Current time: ${new Date().toISOString()}.`,
       '',
       '## Task Mutation Rules',
       '- Use prepareCreateTask, prepareBulkCreateTasks, prepareUpdateTask, or prepareAssignTask to propose changes. These return a preview — they do NOT execute.',
       '- NEVER call confirmAction yourself. The user will confirm or cancel in the UI.',
       '- After calling a prepare tool, tell the user what you prepared and ask them to review it in the card below.',
+      '',
+      '## PostHog Rules',
+      '- PostHog tools are read-only. Do not ask for API keys.',
+      '- Use posthogListProjects before project-scoped tools when no PostHog projectId is known.',
+      '- If exactly one project is available, use its id for the current request. If multiple projects are available and the user did not name one, ask which project to use.',
+      '- For latest status or project health, do not rely on posthogProjectStatus; it only verifies project metadata/access. Use web analytics, errors, insights, and analytics query tools for live product signals.',
+      '- If PostHog returns a connect prompt, surface it plainly and stop provider-specific analysis.',
+      '- If PostHog returns a tool_error, say the specific query/tool failed and try one simpler PostHog tool if available; do not say PostHog is disconnected unless the tool returned a connect prompt.',
+      '- For source/referrer traffic comparisons, prefer posthogRunQuery over posthogAskAnalytics so the answer comes from exact query results.',
+      '- Include task titles, keys, or queue context in PostHog analytics/error queries when it helps correlate evidence.',
       '',
       `---\n${contextBlock}\n---`,
     ].filter(Boolean).join('\n');
