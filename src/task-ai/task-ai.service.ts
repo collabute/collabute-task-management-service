@@ -72,11 +72,11 @@ export class TaskAiService {
   // Task context loading
   // ══════════════════════════════════════════════════════════════
 
-  private async loadTaskContext(taskId: string): Promise<TaskContext> {
+  private async loadTaskContext(taskId: string, organizationId: string): Promise<TaskContext> {
     const [task] = await this.drizzle.db
       .select()
       .from(externalTasks)
-      .where(eq(externalTasks.id, taskId))
+      .where(and(eq(externalTasks.id, taskId), eq(externalTasks.organizationId, organizationId)))
       .limit(1);
 
     if (!task) {
@@ -196,8 +196,8 @@ export class TaskAiService {
     if (!trimmed) return null;
 
     // Try direct lookup first
-    const task = await this.externalTasksService.getTask(trimmed).catch(() => null);
-    if (task && task.organizationId === organizationId) {
+    const task = await this.externalTasksService.getTask(trimmed, organizationId).catch(() => null);
+    if (task) {
       return { taskId: task.id, taskKey: task.externalKey };
     }
 
@@ -1020,7 +1020,11 @@ export class TaskAiService {
       return { type: 'task_executed', error: 'No changes to apply' };
     }
 
-    const task = await this.externalTasksService.updateInProvider(p.taskId, updates as any);
+    const task = await this.externalTasksService.updateInProvider(
+      p.taskId,
+      pending.organizationId,
+      updates as any,
+    );
     return {
       type: 'task_executed',
       action: 'update',
@@ -1041,9 +1045,13 @@ export class TaskAiService {
     const assigneeExternalId =
       (modifications.assigneeExternalId as string) ?? p.newAssigneeExternalId;
 
-    const task = await this.externalTasksService.updateInProvider(p.taskId, {
-      assigneeExternalId,
-    } as any);
+    const task = await this.externalTasksService.updateInProvider(
+      p.taskId,
+      pending.organizationId,
+      {
+        assigneeExternalId,
+      } as any,
+    );
 
     return {
       type: 'task_executed',
@@ -1122,7 +1130,7 @@ export class TaskAiService {
   // Insight endpoint
   // ══════════════════════════════════════════════════════════════
 
-  async getInsight(taskId: string): Promise<TaskInsightResponse> {
+  async getInsight(taskId: string, organizationId: string): Promise<TaskInsightResponse> {
     if (!this.aiService.isAvailable()) {
       return {
         insight: '',
@@ -1134,7 +1142,7 @@ export class TaskAiService {
       };
     }
 
-    const ctx = await this.loadTaskContext(taskId);
+    const ctx = await this.loadTaskContext(taskId, organizationId);
     const contextBlock = this.buildContextBlock(ctx);
     const stale = this.isStale(ctx);
 
@@ -1197,7 +1205,7 @@ export class TaskAiService {
       return;
     }
 
-    const ctx = await this.loadTaskContext(request.taskId);
+    const ctx = await this.loadTaskContext(request.taskId, userContext.organizationId);
     const contextBlock = this.buildContextBlock(ctx);
 
     const conversationId =

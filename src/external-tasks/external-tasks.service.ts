@@ -171,9 +171,7 @@ export class ExternalTasksService {
           connection,
           resolved.accessToken,
         );
-        this.logger.debug(
-          `Executing Linear operation using agent token for org ${organizationId}`,
-        );
+        this.logger.debug(`Executing Linear operation using agent token for org ${organizationId}`);
         return await operation(agentProvider, 'agent');
       } catch (error) {
         if (!this.linearToken.isLinearAuthError(error)) {
@@ -281,12 +279,16 @@ export class ExternalTasksService {
   /**
    * Get a single external task by ID
    */
-  async getTask(taskId: string): Promise<ExternalTask | null> {
+  async getTask(taskId: string, organizationId?: string): Promise<ExternalTask | null> {
     try {
       const [task] = await this.drizzle.db
         .select()
         .from(externalTasks)
-        .where(eq(externalTasks.id, taskId))
+        .where(
+          organizationId
+            ? and(eq(externalTasks.id, taskId), eq(externalTasks.organizationId, organizationId))
+            : eq(externalTasks.id, taskId),
+        )
         .limit(1);
 
       return task ?? null;
@@ -562,6 +564,7 @@ export class ExternalTasksService {
    */
   async updateInProvider(
     taskId: string,
+    organizationId: string,
     updates: {
       title?: string;
       description?: string;
@@ -571,7 +574,7 @@ export class ExternalTasksService {
       dueDate?: Date | null;
     },
   ): Promise<ExternalTask> {
-    const task = await this.getTask(taskId);
+    const task = await this.getTask(taskId, organizationId);
     if (!task) {
       throw new NotFoundException('External task not found');
     }
@@ -883,7 +886,10 @@ export class ExternalTasksService {
       const provider = await this.getProviderForConnection(connection, organizationId);
       return await provider.getUsers(projectId);
     } catch (error) {
-      if (this.linearToken.isReconnectRequiredError(error) || this.linearToken.isLinearAuthError(error)) {
+      if (
+        this.linearToken.isReconnectRequiredError(error) ||
+        this.linearToken.isLinearAuthError(error)
+      ) {
         throw this.linearToken.buildReconnectException();
       }
       this.logger.error(`Failed to get team members: ${error}`);
@@ -908,7 +914,8 @@ export class ExternalTasksService {
     const [teamMembers, graphResponse] = await Promise.all([
       this.getTeamMembers(organizationId, task.providerType as TaskProviderType).catch((error) => {
         // Re-throw auth/expiry errors so the client sees them
-        if (error instanceof BadRequestException || this.linearToken.isLinearAuthError(error)) throw error;
+        if (error instanceof BadRequestException || this.linearToken.isLinearAuthError(error))
+          throw error;
         this.logger.error(`Failed to get team members for auto-assign: ${error}`);
         return [] as Awaited<ReturnType<typeof this.getTeamMembers>>;
       }),

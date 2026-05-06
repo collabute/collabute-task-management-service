@@ -5,7 +5,6 @@ export interface CreateNotificationInput {
   userId: string;
   organizationId: string;
   type:
-    | 'SUGGESTION_CREATED'
     | 'TASK_APPROVED'
     | 'TASK_UPDATED'
     | 'TASK_CREATED'
@@ -14,7 +13,7 @@ export interface CreateNotificationInput {
     | 'SYNC_COMPLETED';
   title: string;
   description?: string;
-  sourceType?: 'MEETING' | 'SUGGESTION' | 'EXTERNAL_TASK' | 'SYSTEM';
+  sourceType?: 'MEETING' | 'EXTERNAL_TASK' | 'SYSTEM';
   sourceId?: string;
   actionUrl?: string;
   metadata?: Record<string, unknown>;

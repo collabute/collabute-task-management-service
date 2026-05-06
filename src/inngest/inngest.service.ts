@@ -5,10 +5,7 @@ import {
   type LinearIssueSyncedEventData,
   type ExternalWebhookReceivedEventData,
   type ExternalTaskSyncRequestedEventData,
-  type SuggestionGenerationRequestedEventData,
   type UserNotificationRequestedEventData,
-  type SuggestionsCreatedEventData,
-  type TaskApprovedEventData,
 } from './inngest.types';
 
 @Injectable()
@@ -67,22 +64,6 @@ export class InngestService {
     }
   }
 
-  async emitSuggestionGenerationRequested(
-    data: SuggestionGenerationRequestedEventData,
-  ): Promise<void> {
-    try {
-      await inngest.send({
-        name: INNGEST_EVENTS.SUGGESTION_GENERATION_REQUESTED,
-        data,
-      });
-      this.logger.debug(
-        `Emitted ${INNGEST_EVENTS.SUGGESTION_GENERATION_REQUESTED} for meeting ${data.meetingId}`,
-      );
-    } catch (error) {
-      this.logger.error('Failed to emit suggestion generation requested event', error);
-    }
-  }
-
   async emitUserNotificationRequested(data: UserNotificationRequestedEventData): Promise<void> {
     try {
       await inngest.send({
@@ -97,23 +78,4 @@ export class InngestService {
     }
   }
 
-  async emitSuggestionsCreated(data: SuggestionsCreatedEventData): Promise<void> {
-    try {
-      await inngest.send({ name: INNGEST_EVENTS.SUGGESTIONS_CREATED, data });
-      this.logger.debug(
-        `Emitted ${INNGEST_EVENTS.SUGGESTIONS_CREATED} for meeting ${data.meetingId} (${data.suggestionCount} suggestions)`,
-      );
-    } catch (error) {
-      this.logger.error('Failed to emit suggestions created event', error);
-    }
-  }
-
-  async emitTaskApproved(data: TaskApprovedEventData): Promise<void> {
-    try {
-      await inngest.send({ name: INNGEST_EVENTS.TASK_APPROVED, data });
-      this.logger.debug(`Emitted ${INNGEST_EVENTS.TASK_APPROVED} for task ${data.externalTaskKey}`);
-    } catch (error) {
-      this.logger.error('Failed to emit task approved event', error);
-    }
-  }
 }
