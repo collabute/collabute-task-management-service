@@ -10,6 +10,7 @@ import { ProvidersModule } from './providers';
 import { ExternalTasksModule } from './external-tasks';
 import { WebhooksModule } from './webhooks';
 import { AiModule } from './ai';
+import { SuggestionsModule } from './suggestions';
 import { ContextGraphModule } from './context-graph/context-graph.module';
 import { RecommendationsModule } from './recommendations/recommendations.module';
 import { TaskAiModule } from './task-ai';
@@ -28,6 +29,7 @@ import { AppController } from './app.controller';
     ExternalTasksModule,
     WebhooksModule,
     AiModule,
+    SuggestionsModule,
     RecommendationsModule,
     ContextGraphModule,
     TaskAiModule,

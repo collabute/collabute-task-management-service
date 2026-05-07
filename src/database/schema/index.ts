@@ -10,6 +10,7 @@ export * from './external-tasks';
 export * from './external-task-comments';
 export * from './task-conversations';
 export * from './task-list-conversations';
+export * from './suggestions';
 
 // Reference tables (read-only)
 export * from './references';
