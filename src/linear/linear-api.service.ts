@@ -61,6 +61,7 @@ export class LinearApiService {
     query: string,
     variables?: Record<string, unknown>,
     isRetry = false,
+    operationName = 'LinearGraphQL',
   ): Promise<T> {
     const client = await this.getClientForOrg(organizationId);
     const response = await fetch(this.apiUrl, {
@@ -77,13 +78,27 @@ export class LinearApiService {
         this.clearCache(organizationId);
         if (!isRetry) {
           await this.forceRefreshToken(organizationId);
-          return this.executeQuery<T>(organizationId, query, variables, true);
+          return this.executeQuery<T>(organizationId, query, variables, true, operationName);
         }
         throw this.linearToken.buildReconnectException();
       }
+      const errorBody = await response.text().catch(() => '');
+      this.logger.warn(
+        `Linear API request failed operation=${operationName} organizationId=${organizationId} status=${
+          response.status
+        } variables=${JSON.stringify(this.summarizeVariables(variables))} body=${this.truncate(
+          errorBody,
+        )}`,
+      );
       throw new BadRequestException({
         code: 'LINEAR_API_REQUEST_FAILED',
         message: 'Linear API request failed',
+        details: {
+          operation: operationName,
+          responseStatus: response.status,
+          responseBody: this.truncate(errorBody),
+          variables: this.summarizeVariables(variables),
+        },
       });
     }
 
@@ -101,13 +116,24 @@ export class LinearApiService {
         this.clearCache(organizationId);
         if (!isRetry) {
           await this.forceRefreshToken(organizationId);
-          return this.executeQuery<T>(organizationId, query, variables, true);
+          return this.executeQuery<T>(organizationId, query, variables, true, operationName);
         }
         throw this.linearToken.buildReconnectException();
       }
+      const messages = data.errors.map((e) => e.message);
+      this.logger.warn(
+        `Linear GraphQL rejected request operation=${operationName} organizationId=${organizationId} errors=${JSON.stringify(
+          messages,
+        )} variables=${JSON.stringify(this.summarizeVariables(variables))}`,
+      );
       throw new BadRequestException({
-        code: 'LINEAR_API_REQUEST_FAILED',
-        message: `Linear API error: ${data.errors.map((e) => e.message).join(', ')}`,
+        code: this.getLinearErrorCode(messages),
+        message: `Linear API error: ${messages.join(', ')}`,
+        details: {
+          operation: operationName,
+          linearErrors: messages,
+          variables: this.summarizeVariables(variables),
+        },
       });
     }
 
@@ -118,6 +144,51 @@ export class LinearApiService {
       });
     }
     return data.data;
+  }
+
+  private getLinearErrorCode(messages: string[]): string {
+    const joined = messages.join(' ').toLowerCase();
+    if (joined.includes('argument validation')) {
+      return 'LINEAR_API_ARGUMENT_VALIDATION_FAILED';
+    }
+    if (joined.includes('not found')) {
+      return 'LINEAR_API_REFERENCE_NOT_FOUND';
+    }
+    return 'LINEAR_API_GRAPHQL_FAILED';
+  }
+
+  private summarizeVariables(variables?: Record<string, unknown>): Record<string, unknown> {
+    const input = variables?.input;
+    const summary: Record<string, unknown> = {};
+
+    if (input && typeof input === 'object' && !Array.isArray(input)) {
+      const fields = input as Record<string, unknown>;
+      summary.input = {
+        teamId: typeof fields.teamId === 'string' ? fields.teamId : undefined,
+        hasTitle: typeof fields.title === 'string' && fields.title.trim().length > 0,
+        titleLength: typeof fields.title === 'string' ? fields.title.length : undefined,
+        hasDescription: typeof fields.description === 'string' && fields.description.length > 0,
+        priority: fields.priority,
+        dueDate: fields.dueDate,
+        stateId: fields.stateId,
+        hasAssigneeId: typeof fields.assigneeId === 'string' && fields.assigneeId.length > 0,
+        parentId: fields.parentId,
+      };
+    }
+
+    if (typeof variables?.id === 'string') {
+      summary.id = variables.id;
+    }
+
+    if (Object.keys(summary).length === 0) {
+      summary.keys = Object.keys(variables ?? {});
+    }
+
+    return summary;
+  }
+
+  private truncate(value: string, maxLength = 500): string {
+    return value.length > maxLength ? `${value.slice(0, maxLength)}...` : value;
   }
 
   /** Force a token refresh and clear the cached client */
@@ -217,10 +288,17 @@ export class LinearApiService {
         ...(input.dueDate && { dueDate: input.dueDate }),
       },
     };
+    this.logger.log(
+      `Linear API issueCreate request organizationId=${organizationId} variables=${JSON.stringify(
+        this.summarizeVariables(variables),
+      )}`,
+    );
     const data = await this.executeQuery<IssueCreateMutationResponse>(
       organizationId,
       mutation,
       variables,
+      false,
+      'linearApi.issueCreate',
     );
     if (!data.issueCreate.success || !data.issueCreate.issue)
       throw new BadRequestException('Failed to create Linear issue');
@@ -247,10 +325,17 @@ export class LinearApiService {
         ...(input.stateId && { stateId: input.stateId }),
       },
     };
+    this.logger.log(
+      `Linear API issueUpdate request organizationId=${organizationId} variables=${JSON.stringify(
+        this.summarizeVariables(variables),
+      )}`,
+    );
     const data = await this.executeQuery<IssueUpdateMutationResponse>(
       organizationId,
       mutation,
       variables,
+      false,
+      'linearApi.issueUpdate',
     );
     if (!data.issueUpdate.success || !data.issueUpdate.issue)
       throw new BadRequestException('Failed to update Linear issue');

@@ -1,5 +1,6 @@
 import {
   BadRequestException,
+  HttpException,
   Injectable,
   InternalServerErrorException,
   Logger,
@@ -510,6 +511,20 @@ export class ExternalTasksService {
       throw new Error('No project/team ID specified');
     }
 
+    this.logger.log(
+      `External provider create start provider=${providerType} organizationId=${organizationId} payload=${JSON.stringify(
+        {
+          titleLength: input.title.length,
+          hasDescription: Boolean(input.description),
+          priority: input.priority,
+          dueDate: input.dueDate?.toISOString(),
+          projectId,
+          projectIdSource: input.projectId ? 'request' : 'connection_default',
+          hasAssigneeExternalId: Boolean(input.assigneeExternalId),
+        },
+      )}`,
+    );
+
     const created =
       providerType === ('LINEAR' as TaskProviderType)
         ? await this.runLinearOperationWithTokenPolicy(
@@ -560,6 +575,10 @@ export class ExternalTasksService {
       })
       .returning();
 
+    this.logger.log(
+      `External provider create succeeded provider=${providerType} organizationId=${organizationId} externalKey=${created.externalKey}`,
+    );
+
     return inserted;
   }
 
@@ -589,9 +608,34 @@ export class ExternalTasksService {
       }
       return {
         success: false as const,
-        error: r.reason?.message ?? 'Unknown error',
+        error: this.formatProviderErrorForResult(r.reason),
       };
     });
+  }
+
+  private formatProviderErrorForResult(error: unknown): string {
+    if (error instanceof HttpException) {
+      const response = error.getResponse();
+      if (response && typeof response === 'object') {
+        const body = response as Record<string, unknown>;
+        const nestedError =
+          body.error && typeof body.error === 'object' ? (body.error as Record<string, unknown>) : null;
+        const message =
+          (typeof body.message === 'string' ? body.message : undefined) ??
+          (typeof nestedError?.message === 'string' ? nestedError.message : undefined) ??
+          error.message;
+        const code =
+          (typeof body.code === 'string' ? body.code : undefined) ??
+          (typeof nestedError?.code === 'string' ? nestedError.code : undefined);
+        return code ? `${code}: ${message}` : message;
+      }
+    }
+
+    if (error instanceof Error) {
+      return error.message;
+    }
+
+    return 'Unknown error';
   }
 
   /**
