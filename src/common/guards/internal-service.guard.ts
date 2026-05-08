@@ -27,10 +27,9 @@ export class InternalServiceGuard implements CanActivate {
     // Get service key from header
     const providedKey = request.headers['x-internal-service-key'] as string | undefined;
 
-    // If no service key configured, allow (dev mode)
     if (!this.serviceKey) {
-      this.logger.warn('INTERNAL_SERVICE_KEY not configured - allowing request (dev mode)');
-      return true;
+      this.logger.error('INTERNAL_SERVICE_KEY not configured');
+      throw new UnauthorizedException('Internal service authentication is not configured');
     }
 
     // Validate service key

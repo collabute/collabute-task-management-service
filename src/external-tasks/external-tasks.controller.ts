@@ -10,7 +10,11 @@ import {
   HttpStatus,
   UseGuards,
   BadRequestException,
+  HttpException,
+  Logger,
+  Req,
 } from '@nestjs/common';
+import type { Request } from 'express';
 import { z } from 'zod';
 import { CurrentUser, InternalAuthGuard, type RequestUser } from '../common';
 import { ZodValidationPipe } from '../common/pipes';
@@ -75,6 +79,8 @@ const UpdateTaskSchema = z.object({
 @Controller('external-tasks')
 @UseGuards(InternalAuthGuard)
 export class ExternalTasksController {
+  private readonly logger = new Logger(ExternalTasksController.name);
+
   constructor(
     private readonly externalTasksService: ExternalTasksService,
     private readonly inngestService: InngestService,
@@ -187,8 +193,8 @@ export class ExternalTasksController {
   }
 
   @Get(':id')
-  async getTask(@Param('id') id: string) {
-    const task = await this.externalTasksService.getTask(id);
+  async getTask(@CurrentUser() user: RequestUser, @Param('id') id: string) {
+    const task = await this.externalTasksService.getTask(id, user.organizationId);
     if (!task) {
       return { error: 'Task not found' };
     }
@@ -226,60 +232,102 @@ export class ExternalTasksController {
   @Post('bulk')
   async bulkCreateTasks(
     @CurrentUser() user: RequestUser,
+    @Req() request: Request,
     @Body(new ZodValidationPipe(BulkCreateTaskSchema))
     body: z.infer<typeof BulkCreateTaskSchema>,
   ) {
-    const results = await this.externalTasksService.bulkCreateInProvider(
-      user.organizationId,
-      body.providerType as TaskProviderType,
-      body.tasks.map((t) => ({
-        title: t.title,
-        description: t.description,
-        priority: t.priority,
-        assigneeExternalId: t.assigneeExternalId,
-        dueDate: t.dueDate ? new Date(t.dueDate) : undefined,
-        projectId: t.projectId,
-      })),
+    const requestId = this.getRequestId(request);
+    this.logger.log(
+      `Bulk external task create requested [${requestId}] ${JSON.stringify(
+        this.summarizeBulkCreateBody(body),
+      )}`,
     );
-    return { tasks: results };
+
+    try {
+      const results = await this.externalTasksService.bulkCreateInProvider(
+        user.organizationId,
+        body.providerType as TaskProviderType,
+        body.tasks.map((t) => ({
+          title: t.title,
+          description: t.description,
+          priority: t.priority,
+          assigneeExternalId: t.assigneeExternalId,
+          dueDate: t.dueDate ? new Date(t.dueDate) : undefined,
+          projectId: t.projectId,
+        })),
+      );
+      this.logger.log(
+        `Bulk external task create completed [${requestId}] provider=${body.providerType} success=${
+          results.filter((result) => result.success).length
+        } failed=${results.filter((result) => !result.success).length}`,
+      );
+      return { tasks: results };
+    } catch (error) {
+      this.logger.warn(
+        `Bulk external task create failed [${requestId}] ${this.formatErrorForLog(error)}`,
+      );
+      throw error;
+    }
   }
 
   @Post()
   async createTask(
     @CurrentUser() user: RequestUser,
+    @Req() request: Request,
     @Body(new ZodValidationPipe(CreateTaskSchema))
     body: z.infer<typeof CreateTaskSchema>,
   ) {
-    const task = await this.externalTasksService.createInProvider(
-      user.organizationId,
-      body.providerType as TaskProviderType,
-      {
-        title: body.title,
-        description: body.description,
-        priority: body.priority,
-        assigneeExternalId: body.assigneeExternalId,
-        dueDate: body.dueDate ? new Date(body.dueDate) : undefined,
-        projectId: body.projectId,
-      },
+    const requestId = this.getRequestId(request);
+    this.logger.log(
+      `External task create requested [${requestId}] ${JSON.stringify(
+        this.summarizeCreateBody(body),
+      )}`,
     );
 
-    return { task };
+    try {
+      const task = await this.externalTasksService.createInProvider(
+        user.organizationId,
+        body.providerType as TaskProviderType,
+        {
+          title: body.title,
+          description: body.description,
+          priority: body.priority,
+          assigneeExternalId: body.assigneeExternalId,
+          dueDate: body.dueDate ? new Date(body.dueDate) : undefined,
+          projectId: body.projectId,
+        },
+      );
+
+      this.logger.log(
+        `External task create completed [${requestId}] provider=${body.providerType} key=${task.externalKey}`,
+      );
+
+      return { task };
+    } catch (error) {
+      this.logger.warn(`External task create failed [${requestId}] ${this.formatErrorForLog(error)}`);
+      throw error;
+    }
   }
 
   @Patch(':id')
   async updateTask(
+    @CurrentUser() user: RequestUser,
     @Param('id') id: string,
     @Body(new ZodValidationPipe(UpdateTaskSchema))
     body: z.infer<typeof UpdateTaskSchema>,
   ) {
-    const task = await this.externalTasksService.updateInProvider(id, {
-      title: body.title,
-      description: body.description,
-      status: body.status as NormalizedTaskStatus | undefined,
-      priority: body.priority,
-      assigneeExternalId: body.assigneeExternalId ?? undefined,
-      dueDate: body.dueDate === null ? null : body.dueDate ? new Date(body.dueDate) : undefined,
-    });
+    const task = await this.externalTasksService.updateInProvider(
+      id,
+      user.organizationId,
+      {
+        title: body.title,
+        description: body.description,
+        status: body.status as NormalizedTaskStatus | undefined,
+        priority: body.priority,
+        assigneeExternalId: body.assigneeExternalId ?? undefined,
+        dueDate: body.dueDate === null ? null : body.dueDate ? new Date(body.dueDate) : undefined,
+      },
+    );
 
     return { task };
   }
@@ -291,5 +339,58 @@ export class ExternalTasksController {
       throw new BadRequestException(`Invalid ${name}: must be a number`);
     }
     return parsed;
+  }
+
+  private getRequestId(request: Request): string {
+    const incoming = request.headers['x-request-id'];
+    return typeof incoming === 'string' && incoming.trim().length > 0 ? incoming : 'missing';
+  }
+
+  private summarizeCreateBody(body: z.infer<typeof CreateTaskSchema>) {
+    return {
+      providerType: body.providerType,
+      titleLength: body.title.length,
+      hasDescription: Boolean(body.description),
+      priority: body.priority,
+      dueDate: body.dueDate,
+      projectId: body.projectId,
+      hasAssigneeExternalId: Boolean(body.assigneeExternalId),
+    };
+  }
+
+  private summarizeBulkCreateBody(body: z.infer<typeof BulkCreateTaskSchema>) {
+    return {
+      providerType: body.providerType,
+      taskCount: body.tasks.length,
+      tasks: body.tasks.map((task, index) => ({
+        index,
+        titleLength: task.title.length,
+        hasDescription: Boolean(task.description),
+        priority: task.priority,
+        dueDate: task.dueDate,
+        projectId: task.projectId,
+        hasAssigneeExternalId: Boolean(task.assigneeExternalId),
+      })),
+    };
+  }
+
+  private formatErrorForLog(error: unknown): string {
+    if (error instanceof HttpException) {
+      const response = error.getResponse();
+      if (response && typeof response === 'object') {
+        const body = response as Record<string, unknown>;
+        return JSON.stringify({
+          status: error.getStatus(),
+          code: body.code,
+          message: body.message ?? error.message,
+          details: body.details,
+        });
+      }
+    }
+
+    if (error instanceof Error) {
+      return `${error.name}: ${error.message}`;
+    }
+    return String(error);
   }
 }

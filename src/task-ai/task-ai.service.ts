@@ -1,4 +1,4 @@
-import { Injectable, Logger, NotFoundException } from '@nestjs/common';
+import { HttpException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { z } from 'zod';
 import { eq, desc, and, asc } from 'drizzle-orm';
 import { createId } from '@paralleldrive/cuid2';
@@ -72,11 +72,11 @@ export class TaskAiService {
   // Task context loading
   // ══════════════════════════════════════════════════════════════
 
-  private async loadTaskContext(taskId: string): Promise<TaskContext> {
+  private async loadTaskContext(taskId: string, organizationId: string): Promise<TaskContext> {
     const [task] = await this.drizzle.db
       .select()
       .from(externalTasks)
-      .where(eq(externalTasks.id, taskId))
+      .where(and(eq(externalTasks.id, taskId), eq(externalTasks.organizationId, organizationId)))
       .limit(1);
 
     if (!task) {
@@ -196,8 +196,8 @@ export class TaskAiService {
     if (!trimmed) return null;
 
     // Try direct lookup first
-    const task = await this.externalTasksService.getTask(trimmed).catch(() => null);
-    if (task && task.organizationId === organizationId) {
+    const task = await this.externalTasksService.getTask(trimmed, organizationId).catch(() => null);
+    if (task) {
       return { taskId: task.id, taskKey: task.externalKey };
     }
 
@@ -896,10 +896,25 @@ export class TaskAiService {
 
       return { type: 'task_cancelled', message: 'Unknown action' };
     } catch (error) {
-      this.logger.error(`Confirm action error: ${error}`);
+      const executionError = this.formatExecutionError(error);
+      const logLine = `Confirm action error action=${pending.action} provider=${providerType} status=${
+        executionError.status ?? 'unknown'
+      } code=${executionError.code} message=${executionError.message} details=${JSON.stringify(
+        executionError.details,
+      )}`;
+
+      if ((executionError.status ?? 500) >= 500) {
+        this.logger.error(logLine, error instanceof Error ? error.stack : undefined);
+      } else {
+        this.logger.warn(logLine);
+      }
+
       return {
         type: 'task_executed',
-        error: error instanceof Error ? error.message : 'Unknown error',
+        error: executionError.message,
+        code: executionError.code,
+        errorCode: executionError.code,
+        details: executionError.details,
       };
     }
   }
@@ -925,6 +940,18 @@ export class TaskAiService {
     }
     const dueDate = (modifications.dueDate as string) ?? p.dueDate;
     const projectId = (modifications.projectId as string) ?? p.projectId;
+
+    this.logger.log(
+      `Confirm create executing provider=${providerType} payload=${JSON.stringify({
+        titleLength: title.length,
+        hasDescription: Boolean(description),
+        priority,
+        dueDate,
+        projectId,
+        hasAssigneeExternalId: Boolean(assigneeExternalId),
+        hadAssigneeEmail: Boolean(assigneeEmail),
+      })}`,
+    );
 
     const task = await this.externalTasksService.createInProvider(
       pending.organizationId,
@@ -969,6 +996,21 @@ export class TaskAiService {
         projectId: ((m?.projectId as string) ?? t.projectId) || undefined,
       };
     });
+
+    this.logger.log(
+      `Confirm bulk create executing provider=${providerType} payload=${JSON.stringify({
+        taskCount: inputs.length,
+        tasks: inputs.map((input, index) => ({
+          index,
+          titleLength: input.title.length,
+          hasDescription: Boolean(input.description),
+          priority: input.priority,
+          dueDate: input.dueDate?.toISOString(),
+          projectId: input.projectId,
+          hasAssigneeExternalId: Boolean(input.assigneeExternalId),
+        })),
+      })}`,
+    );
 
     const results = await this.externalTasksService.bulkCreateInProvider(
       pending.organizationId,
@@ -1020,7 +1062,11 @@ export class TaskAiService {
       return { type: 'task_executed', error: 'No changes to apply' };
     }
 
-    const task = await this.externalTasksService.updateInProvider(p.taskId, updates as any);
+    const task = await this.externalTasksService.updateInProvider(
+      p.taskId,
+      pending.organizationId,
+      updates as any,
+    );
     return {
       type: 'task_executed',
       action: 'update',
@@ -1033,6 +1079,58 @@ export class TaskAiService {
     };
   }
 
+  private formatExecutionError(error: unknown): {
+    message: string;
+    code: string;
+    status?: number;
+    details?: unknown;
+  } {
+    if (error instanceof HttpException) {
+      const response = error.getResponse();
+      if (response && typeof response === 'object') {
+        const body = response as Record<string, unknown>;
+        const nestedError =
+          body.error && typeof body.error === 'object' ? (body.error as Record<string, unknown>) : null;
+        const message =
+          (typeof body.message === 'string' ? body.message : undefined) ??
+          (typeof nestedError?.message === 'string' ? nestedError.message : undefined) ??
+          error.message;
+        const code =
+          (typeof body.code === 'string' ? body.code : undefined) ??
+          (typeof nestedError?.code === 'string' ? nestedError.code : undefined) ??
+          'TASK_ACTION_FAILED';
+
+        return {
+          message,
+          code,
+          status: error.getStatus(),
+          details: body.details ?? nestedError?.details,
+        };
+      }
+
+      return {
+        message: error.message,
+        code: 'TASK_ACTION_FAILED',
+        status: error.getStatus(),
+      };
+    }
+
+    if (error instanceof Error) {
+      return {
+        message: error.message,
+        code: 'TASK_ACTION_FAILED',
+        status: 500,
+      };
+    }
+
+    return {
+      message: 'Unknown error',
+      code: 'TASK_ACTION_FAILED',
+      status: 500,
+      details: String(error),
+    };
+  }
+
   private async executeAssign(
     pending: PendingTaskAction & { action: 'assign' },
     modifications: Record<string, unknown>,
@@ -1041,9 +1139,13 @@ export class TaskAiService {
     const assigneeExternalId =
       (modifications.assigneeExternalId as string) ?? p.newAssigneeExternalId;
 
-    const task = await this.externalTasksService.updateInProvider(p.taskId, {
-      assigneeExternalId,
-    } as any);
+    const task = await this.externalTasksService.updateInProvider(
+      p.taskId,
+      pending.organizationId,
+      {
+        assigneeExternalId,
+      } as any,
+    );
 
     return {
       type: 'task_executed',
@@ -1122,7 +1224,7 @@ export class TaskAiService {
   // Insight endpoint
   // ══════════════════════════════════════════════════════════════
 
-  async getInsight(taskId: string): Promise<TaskInsightResponse> {
+  async getInsight(taskId: string, organizationId: string): Promise<TaskInsightResponse> {
     if (!this.aiService.isAvailable()) {
       return {
         insight: '',
@@ -1134,7 +1236,7 @@ export class TaskAiService {
       };
     }
 
-    const ctx = await this.loadTaskContext(taskId);
+    const ctx = await this.loadTaskContext(taskId, organizationId);
     const contextBlock = this.buildContextBlock(ctx);
     const stale = this.isStale(ctx);
 
@@ -1197,7 +1299,7 @@ export class TaskAiService {
       return;
     }
 
-    const ctx = await this.loadTaskContext(request.taskId);
+    const ctx = await this.loadTaskContext(request.taskId, userContext.organizationId);
     const contextBlock = this.buildContextBlock(ctx);
 
     const conversationId =

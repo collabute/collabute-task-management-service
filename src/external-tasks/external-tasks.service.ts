@@ -1,5 +1,6 @@
 import {
   BadRequestException,
+  HttpException,
   Injectable,
   InternalServerErrorException,
   Logger,
@@ -171,9 +172,7 @@ export class ExternalTasksService {
           connection,
           resolved.accessToken,
         );
-        this.logger.debug(
-          `Executing Linear operation using agent token for org ${organizationId}`,
-        );
+        this.logger.debug(`Executing Linear operation using agent token for org ${organizationId}`);
         return await operation(agentProvider, 'agent');
       } catch (error) {
         if (!this.linearToken.isLinearAuthError(error)) {
@@ -191,6 +190,41 @@ export class ExternalTasksService {
     return this.runWorkspaceLinearOperationWithRetry(organizationId, connection, (provider) =>
       operation(provider, 'workspace'),
     );
+  }
+
+  /**
+   * Get an initialized provider and connection for suggestion execution.
+   * Resolves connection from connectionId or the org's default provider connection.
+   */
+  async getProviderForSuggestion(
+    organizationId: string,
+    providerType: TaskProviderType,
+    connectionId?: string | null,
+  ): Promise<{
+    provider: TaskProvider;
+    connection: TaskProviderConnection;
+  } | null> {
+    let connection: TaskProviderConnection | null;
+    if (connectionId) {
+      const [conn] = await this.drizzle.db
+        .select()
+        .from(taskProviderConnections)
+        .where(
+          and(
+            eq(taskProviderConnections.id, connectionId),
+            eq(taskProviderConnections.organizationId, organizationId),
+          ),
+        )
+        .limit(1);
+      connection = conn ?? null;
+    } else {
+      connection = await this.getConnection(organizationId, providerType);
+    }
+
+    if (!connection) return null;
+
+    const provider = await this.getProviderForConnection(connection, organizationId);
+    return { provider, connection };
   }
 
   /**
@@ -281,12 +315,16 @@ export class ExternalTasksService {
   /**
    * Get a single external task by ID
    */
-  async getTask(taskId: string): Promise<ExternalTask | null> {
+  async getTask(taskId: string, organizationId?: string): Promise<ExternalTask | null> {
     try {
       const [task] = await this.drizzle.db
         .select()
         .from(externalTasks)
-        .where(eq(externalTasks.id, taskId))
+        .where(
+          organizationId
+            ? and(eq(externalTasks.id, taskId), eq(externalTasks.organizationId, organizationId))
+            : eq(externalTasks.id, taskId),
+        )
         .limit(1);
 
       return task ?? null;
@@ -473,6 +511,20 @@ export class ExternalTasksService {
       throw new Error('No project/team ID specified');
     }
 
+    this.logger.log(
+      `External provider create start provider=${providerType} organizationId=${organizationId} payload=${JSON.stringify(
+        {
+          titleLength: input.title.length,
+          hasDescription: Boolean(input.description),
+          priority: input.priority,
+          dueDate: input.dueDate?.toISOString(),
+          projectId,
+          projectIdSource: input.projectId ? 'request' : 'connection_default',
+          hasAssigneeExternalId: Boolean(input.assigneeExternalId),
+        },
+      )}`,
+    );
+
     const created =
       providerType === ('LINEAR' as TaskProviderType)
         ? await this.runLinearOperationWithTokenPolicy(
@@ -523,6 +575,10 @@ export class ExternalTasksService {
       })
       .returning();
 
+    this.logger.log(
+      `External provider create succeeded provider=${providerType} organizationId=${organizationId} externalKey=${created.externalKey}`,
+    );
+
     return inserted;
   }
 
@@ -552,9 +608,34 @@ export class ExternalTasksService {
       }
       return {
         success: false as const,
-        error: r.reason?.message ?? 'Unknown error',
+        error: this.formatProviderErrorForResult(r.reason),
       };
     });
+  }
+
+  private formatProviderErrorForResult(error: unknown): string {
+    if (error instanceof HttpException) {
+      const response = error.getResponse();
+      if (response && typeof response === 'object') {
+        const body = response as Record<string, unknown>;
+        const nestedError =
+          body.error && typeof body.error === 'object' ? (body.error as Record<string, unknown>) : null;
+        const message =
+          (typeof body.message === 'string' ? body.message : undefined) ??
+          (typeof nestedError?.message === 'string' ? nestedError.message : undefined) ??
+          error.message;
+        const code =
+          (typeof body.code === 'string' ? body.code : undefined) ??
+          (typeof nestedError?.code === 'string' ? nestedError.code : undefined);
+        return code ? `${code}: ${message}` : message;
+      }
+    }
+
+    if (error instanceof Error) {
+      return error.message;
+    }
+
+    return 'Unknown error';
   }
 
   /**
@@ -562,6 +643,7 @@ export class ExternalTasksService {
    */
   async updateInProvider(
     taskId: string,
+    organizationId: string,
     updates: {
       title?: string;
       description?: string;
@@ -571,7 +653,7 @@ export class ExternalTasksService {
       dueDate?: Date | null;
     },
   ): Promise<ExternalTask> {
-    const task = await this.getTask(taskId);
+    const task = await this.getTask(taskId, organizationId);
     if (!task) {
       throw new NotFoundException('External task not found');
     }
@@ -883,7 +965,10 @@ export class ExternalTasksService {
       const provider = await this.getProviderForConnection(connection, organizationId);
       return await provider.getUsers(projectId);
     } catch (error) {
-      if (this.linearToken.isReconnectRequiredError(error) || this.linearToken.isLinearAuthError(error)) {
+      if (
+        this.linearToken.isReconnectRequiredError(error) ||
+        this.linearToken.isLinearAuthError(error)
+      ) {
         throw this.linearToken.buildReconnectException();
       }
       this.logger.error(`Failed to get team members: ${error}`);
@@ -908,7 +993,8 @@ export class ExternalTasksService {
     const [teamMembers, graphResponse] = await Promise.all([
       this.getTeamMembers(organizationId, task.providerType as TaskProviderType).catch((error) => {
         // Re-throw auth/expiry errors so the client sees them
-        if (error instanceof BadRequestException || this.linearToken.isLinearAuthError(error)) throw error;
+        if (error instanceof BadRequestException || this.linearToken.isLinearAuthError(error))
+          throw error;
         this.logger.error(`Failed to get team members for auto-assign: ${error}`);
         return [] as Awaited<ReturnType<typeof this.getTeamMembers>>;
       }),

@@ -2,12 +2,6 @@ import { BadRequestException, Body, Controller, Headers, Post, UseGuards } from 
 import { InternalServiceGuard } from '../common/guards/internal-service.guard';
 import { RecommendationTaskService } from './recommendation-task.service';
 
-interface CreateTaskFromRecommendationDto {
-  recommendationId: string;
-  organizationId: string;
-  userId: string;
-}
-
 interface RecommendationEvidenceRequestDto {
   query: string;
   topK?: number;
@@ -20,7 +14,7 @@ interface RecommendationSynthesisRequestDto extends RecommendationEvidenceReques
     description?: string;
     score: number;
     sourceReferences: Array<{
-      type: 'suggestion' | 'meeting' | 'feedback' | 'insight' | 'recommendation';
+      type: 'meeting' | 'feedback' | 'insight' | 'recommendation' | 'task';
       id: string;
       label: string;
       excerpt?: string;
@@ -33,12 +27,6 @@ interface RecommendationSynthesisRequestDto extends RecommendationEvidenceReques
 @UseGuards(InternalServiceGuard)
 export class RecommendationsController {
   constructor(private readonly recommendationTaskService: RecommendationTaskService) {}
-
-  @Post('create-task')
-  async createTaskFromRecommendation(@Body() dto: CreateTaskFromRecommendationDto) {
-    const suggestionId = await this.recommendationTaskService.createTaskFromRecommendation(dto);
-    return { success: true, suggestionId };
-  }
 
   @Post('evidence')
   async getRecommendationEvidence(

@@ -1,4 +1,4 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { BadRequestException, Injectable, Logger } from '@nestjs/common';
 import { createHmac } from 'crypto';
 import {
   TaskProvider,
@@ -53,6 +53,11 @@ interface LinearUser {
   active: boolean;
 }
 
+interface LinearGraphQLError {
+  message: string;
+  extensions?: { code?: string; [key: string]: unknown };
+}
+
 @Injectable()
 export class LinearTaskProvider implements TaskProvider {
   private readonly logger = new Logger(LinearTaskProvider.name);
@@ -76,7 +81,11 @@ export class LinearTaskProvider implements TaskProvider {
     return token;
   }
 
-  private async executeQuery<T>(query: string, variables?: Record<string, unknown>): Promise<T> {
+  private async executeQuery<T>(
+    query: string,
+    variables?: Record<string, unknown>,
+    operationName = 'LinearGraphQL',
+  ): Promise<T> {
     const response = await fetch(this.apiUrl, {
       method: 'POST',
       headers: {
@@ -88,22 +97,58 @@ export class LinearTaskProvider implements TaskProvider {
 
     if (!response.ok) {
       const errorBody = await response.text();
-      this.logger.error(`Linear API request failed: ${response.status} - ${errorBody}`);
+      this.logger.error(
+        `Linear API request failed operation=${operationName} status=${response.status} variables=${JSON.stringify(
+          this.summarizeVariables(variables),
+        )} body=${this.truncate(errorBody)}`,
+      );
       if (response.status === 401) {
         throw new Error(
           'Linear access token is invalid or expired. Please reconnect your Linear workspace.',
         );
       }
-      throw new Error(`Linear API request failed: ${response.status} - ${errorBody}`);
+      throw new BadRequestException({
+        code: 'LINEAR_API_REQUEST_FAILED',
+        message: `Linear API request failed (${response.status})`,
+        details: {
+          operation: operationName,
+          responseStatus: response.status,
+          responseBody: this.truncate(errorBody),
+          variables: this.summarizeVariables(variables),
+        },
+      });
     }
 
     const result = (await response.json()) as {
       data?: T;
-      errors?: Array<{ message: string }>;
+      errors?: LinearGraphQLError[];
     };
 
     if (result.errors?.length) {
-      throw new Error(`Linear API error: ${result.errors.map((e) => e.message).join(', ')}`);
+      const messages = result.errors.map((e) => e.message);
+      const joined = messages.join(', ');
+      if (this.isAuthError(messages)) {
+        throw new Error(`Linear API error: ${joined}`);
+      }
+
+      const code = this.getLinearErrorCode(messages);
+      const details = {
+        operation: operationName,
+        linearErrors: messages,
+        variables: this.summarizeVariables(variables),
+      };
+
+      this.logger.warn(
+        `Linear GraphQL rejected request operation=${operationName} code=${code} errors=${JSON.stringify(
+          messages,
+        )} variables=${JSON.stringify(details.variables)}`,
+      );
+
+      throw new BadRequestException({
+        code,
+        message: `Linear rejected the request: ${joined}`,
+        details,
+      });
     }
 
     if (!result.data) {
@@ -111,6 +156,60 @@ export class LinearTaskProvider implements TaskProvider {
     }
 
     return result.data;
+  }
+
+  private isAuthError(messages: string[]): boolean {
+    return messages.some((message) => {
+      const lower = message.toLowerCase();
+      return (
+        lower.includes('unauthorized') ||
+        lower.includes('authentication') ||
+        lower.includes('not authenticated')
+      );
+    });
+  }
+
+  private getLinearErrorCode(messages: string[]): string {
+    const joined = messages.join(' ').toLowerCase();
+    if (joined.includes('argument validation')) {
+      return 'LINEAR_API_ARGUMENT_VALIDATION_FAILED';
+    }
+    if (joined.includes('not found')) {
+      return 'LINEAR_API_REFERENCE_NOT_FOUND';
+    }
+    return 'LINEAR_API_GRAPHQL_FAILED';
+  }
+
+  private summarizeVariables(variables?: Record<string, unknown>): Record<string, unknown> {
+    const input = variables?.input;
+    const summary: Record<string, unknown> = {};
+
+    if (input && typeof input === 'object' && !Array.isArray(input)) {
+      const fields = input as Record<string, unknown>;
+      summary.input = {
+        teamId: typeof fields.teamId === 'string' ? fields.teamId : undefined,
+        hasTitle: typeof fields.title === 'string' && fields.title.trim().length > 0,
+        titleLength: typeof fields.title === 'string' ? fields.title.length : undefined,
+        hasDescription: typeof fields.description === 'string' && fields.description.length > 0,
+        priority: fields.priority,
+        dueDate: fields.dueDate,
+        hasAssigneeId: typeof fields.assigneeId === 'string' && fields.assigneeId.length > 0,
+      };
+    }
+
+    if (typeof variables?.id === 'string') {
+      summary.id = variables.id;
+    }
+
+    if (Object.keys(summary).length === 0) {
+      summary.keys = Object.keys(variables ?? {});
+    }
+
+    return summary;
+  }
+
+  private truncate(value: string, maxLength = 500): string {
+    return value.length > maxLength ? `${value.slice(0, maxLength)}...` : value;
   }
 
   private toNormalizedTask(issue: LinearIssue): NormalizedTask {
@@ -170,9 +269,13 @@ export class LinearTaskProvider implements TaskProvider {
       },
     };
 
+    this.logger.log(
+      `Linear issueCreate request ${JSON.stringify(this.summarizeVariables(variables))}`,
+    );
+
     const data = await this.executeQuery<{
       issueCreate: { success: boolean; issue?: LinearIssue };
-    }>(mutation, variables);
+    }>(mutation, variables, 'issueCreate');
 
     if (!data.issueCreate.success || !data.issueCreate.issue) {
       throw new Error('Failed to create Linear issue');
@@ -204,9 +307,11 @@ export class LinearTaskProvider implements TaskProvider {
     if (updates.priority !== undefined) input.priority = mapPriorityToLinear(updates.priority);
     if (updates.dueDate !== undefined) input.dueDate = updates.dueDate?.toISOString() ?? null;
 
+    this.logger.log(`Linear issueUpdate request ${JSON.stringify(this.summarizeVariables({ id: externalId, input }))}`);
+
     const data = await this.executeQuery<{
       issueUpdate: { success: boolean; issue?: LinearIssue };
-    }>(mutation, { id: externalId, input });
+    }>(mutation, { id: externalId, input }, 'issueUpdate');
 
     if (!data.issueUpdate.success || !data.issueUpdate.issue) {
       throw new Error('Failed to update Linear issue');

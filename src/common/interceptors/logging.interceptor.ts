@@ -1,4 +1,11 @@
-import { CallHandler, ExecutionContext, Injectable, Logger, NestInterceptor } from '@nestjs/common';
+import {
+  CallHandler,
+  ExecutionContext,
+  HttpException,
+  Injectable,
+  Logger,
+  NestInterceptor,
+} from '@nestjs/common';
 import type { Request, Response } from 'express';
 import { Observable } from 'rxjs';
 import { tap } from 'rxjs/operators';
@@ -32,11 +39,13 @@ export class LoggingInterceptor implements NestInterceptor {
         error: (error) => {
           const duration = Date.now() - startTime;
           const statusCode = this.getErrorStatus(error);
-          const message = error instanceof Error ? error.message : 'Unexpected error';
-          this.logger.error(
-            `← ${method} ${url} [${requestId}] ${statusCode} ${duration}ms - ${message}`,
-            error instanceof Error ? error.stack : undefined,
-          );
+          const message = this.getErrorMessage(error);
+          const logLine = `← ${method} ${url} [${requestId}] ${statusCode} ${duration}ms - ${message}`;
+          if (statusCode >= 500) {
+            this.logger.error(logLine, error instanceof Error ? error.stack : undefined);
+          } else {
+            this.logger.warn(logLine);
+          }
         },
       }),
     );
@@ -48,6 +57,10 @@ export class LoggingInterceptor implements NestInterceptor {
   }
 
   private getErrorStatus(error: unknown): number {
+    if (error instanceof HttpException) {
+      return error.getStatus();
+    }
+
     if (
       typeof error === 'object' &&
       error !== null &&
@@ -58,5 +71,23 @@ export class LoggingInterceptor implements NestInterceptor {
     }
 
     return 500;
+  }
+
+  private getErrorMessage(error: unknown): string {
+    if (error instanceof HttpException) {
+      const response = error.getResponse();
+      if (response && typeof response === 'object') {
+        const body = response as Record<string, unknown>;
+        const nestedError =
+          body.error && typeof body.error === 'object' ? (body.error as Record<string, unknown>) : null;
+        return (
+          (typeof body.message === 'string' ? body.message : undefined) ??
+          (typeof nestedError?.message === 'string' ? nestedError.message : undefined) ??
+          error.message
+        );
+      }
+    }
+
+    return error instanceof Error ? error.message : 'Unexpected error';
   }
 }

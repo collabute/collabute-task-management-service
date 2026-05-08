@@ -1,5 +1,5 @@
-import { Body, Controller, Get, Logger, Param, Post, Res, UseGuards } from '@nestjs/common';
-import type { Response } from 'express';
+import { Body, Controller, Get, Logger, Param, Post, Req, Res, UseGuards } from '@nestjs/common';
+import type { Request, Response } from 'express';
 import { CurrentUser, InternalAuthGuard, type RequestUser, ZodValidationPipe } from '../common';
 import { TaskAiService } from './task-ai.service';
 import {
@@ -44,7 +44,7 @@ export class TaskAiController {
       `Task insight request: task=${taskId}, provider=${parsed.providerType}, user=${user.id}`,
     );
 
-    return this.taskAiService.getInsight(taskId);
+    return this.taskAiService.getInsight(taskId, user.organizationId);
   }
 
   /**
@@ -121,14 +121,20 @@ export class TaskAiController {
   @Post('ai/confirm-action')
   async confirmAction(
     @CurrentUser() user: RequestUser,
+    @Req() request: Request,
     @Body() body: {
       pendingId: string;
       confirmed: boolean;
       modifications?: Record<string, unknown>;
     },
   ) {
+    const requestId = this.getRequestId(request);
     this.logger.log(
-      `Task confirm-action: pendingId=${body.pendingId}, confirmed=${body.confirmed}, user=${user.id}`,
+      `Task confirm-action [${requestId}]: pendingId=${body.pendingId}, confirmed=${
+        body.confirmed
+      }, user=${user.id}, modifications=${JSON.stringify(
+        this.summarizeModifications(body.modifications),
+      )}`,
     );
 
     const userContext = {
@@ -143,6 +149,29 @@ export class TaskAiController {
       body.confirmed,
       body.modifications,
     );
+  }
+
+  private getRequestId(request: Request): string {
+    const incoming = request.headers['x-request-id'];
+    return typeof incoming === 'string' && incoming.trim().length > 0 ? incoming : 'missing';
+  }
+
+  private summarizeModifications(modifications?: Record<string, unknown>) {
+    if (!modifications) return { keys: [] };
+    return {
+      keys: Object.keys(modifications),
+      hasTitle: typeof modifications.title === 'string' && modifications.title.trim().length > 0,
+      titleLength: typeof modifications.title === 'string' ? modifications.title.length : undefined,
+      hasDescription:
+        typeof modifications.description === 'string' && modifications.description.length > 0,
+      priority: modifications.priority,
+      dueDate: modifications.dueDate,
+      projectId: modifications.projectId,
+      hasAssigneeExternalId:
+        typeof modifications.assigneeExternalId === 'string' &&
+        modifications.assigneeExternalId.length > 0,
+      taskCount: Array.isArray(modifications.tasks) ? modifications.tasks.length : undefined,
+    };
   }
 
   /**

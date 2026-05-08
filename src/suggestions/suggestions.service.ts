@@ -1,0 +1,185 @@
+import { Injectable, Logger } from '@nestjs/common';
+import { eq, and, desc, sql } from 'drizzle-orm';
+import { DrizzleService } from '../database/drizzle.service';
+import { taskSuggestions } from '../database/schema';
+import type { ListSuggestionsInput, SuggestionWithDetails } from './suggestion.types';
+
+@Injectable()
+export class SuggestionsService {
+  private readonly logger = new Logger(SuggestionsService.name);
+
+  constructor(private readonly drizzle: DrizzleService) {}
+
+  private mapSuggestion(
+    suggestion: typeof taskSuggestions.$inferSelect,
+  ): SuggestionWithDetails {
+    return {
+      id: suggestion.id,
+      type: suggestion.type,
+      status: suggestion.status,
+      title: suggestion.title,
+      description: suggestion.description,
+      confidence: suggestion.confidence,
+      sourceType: suggestion.sourceType,
+      sourceMeetingId: suggestion.sourceMeetingId,
+      sourceContext: suggestion.sourceContext,
+      suggestedTitle: suggestion.suggestedTitle,
+      suggestedDescription: suggestion.suggestedDescription,
+      suggestedPriority: suggestion.suggestedPriority,
+      suggestedDueDate: suggestion.suggestedDueDate,
+      targetExternalTaskId: suggestion.targetExternalTaskId,
+      proposedChanges: suggestion.proposedChanges,
+      providerType: suggestion.providerType,
+      connectionId: suggestion.connectionId,
+      targetProjectId: suggestion.targetProjectId,
+      expiresAt: suggestion.expiresAt,
+      createdAt: suggestion.createdAt,
+      confidenceFactors: suggestion.confidenceFactors,
+      suggestedAssigneeLinearId: suggestion.suggestedAssigneeLinearId,
+      suggestedAssigneeName: suggestion.suggestedAssigneeName,
+      rawDueDateExpression: suggestion.rawDueDateExpression,
+      lastModifiedAt: suggestion.lastModifiedAt,
+      lastModificationPrompt: suggestion.lastModificationPrompt,
+      revisionCount: suggestion.revisionCount,
+      duplicateOf: suggestion.duplicateOf,
+      duplicateIndicator: suggestion.duplicateIndicator,
+      relatedExternalTaskIds: suggestion.relatedExternalTaskIds,
+      relatedExternalTaskKeys: suggestion.relatedExternalTaskKeys,
+      inferredLabels: suggestion.inferredLabels,
+      triageTier: suggestion.triageTier as SuggestionWithDetails['triageTier'],
+      triageReason: suggestion.triageReason,
+      triageScore: suggestion.triageScore,
+      triagedAt: suggestion.triagedAt,
+    };
+  }
+
+  async list(input: ListSuggestionsInput): Promise<SuggestionWithDetails[]> {
+    const conditions = [eq(taskSuggestions.organizationId, input.organizationId)];
+
+    if (input.userId) {
+      conditions.push(eq(taskSuggestions.createdForUserId, input.userId));
+    }
+
+    if (input.status) {
+      conditions.push(eq(taskSuggestions.status, input.status));
+    }
+
+    if (input.meetingId) {
+      conditions.push(eq(taskSuggestions.sourceMeetingId, input.meetingId));
+    }
+
+    const results = await this.drizzle.db
+      .select()
+      .from(taskSuggestions)
+      .where(and(...conditions))
+      .orderBy(desc(taskSuggestions.createdAt))
+      .limit(input.limit || 50)
+      .offset(input.offset || 0);
+
+    return results.map((r) => this.mapSuggestion(r));
+  }
+
+  async getById(
+    id: string,
+    organizationId?: string,
+  ): Promise<SuggestionWithDetails | null> {
+    const conditions = [eq(taskSuggestions.id, id)];
+    if (organizationId) {
+      conditions.push(eq(taskSuggestions.organizationId, organizationId));
+    }
+
+    const [suggestion] = await this.drizzle.db
+      .select()
+      .from(taskSuggestions)
+      .where(and(...conditions))
+      .limit(1);
+
+    if (!suggestion) return null;
+
+    return this.mapSuggestion(suggestion);
+  }
+
+  async getPendingCount(organizationId: string, userId?: string): Promise<number> {
+    const conditions = [
+      eq(taskSuggestions.organizationId, organizationId),
+      eq(taskSuggestions.status, 'PENDING'),
+    ];
+
+    if (userId) {
+      conditions.push(eq(taskSuggestions.createdForUserId, userId));
+    }
+
+    const [result] = await this.drizzle.db
+      .select({ count: sql<number>`count(*)::int` })
+      .from(taskSuggestions)
+      .where(and(...conditions));
+
+    return result?.count || 0;
+  }
+
+  async expireOldSuggestions(): Promise<number> {
+    const result = await this.drizzle.db
+      .update(taskSuggestions)
+      .set({ status: 'EXPIRED' })
+      .where(and(eq(taskSuggestions.status, 'PENDING'), sql`${taskSuggestions.expiresAt} < NOW()`));
+
+    const count = result.rowCount || 0;
+    if (count > 0) {
+      this.logger.log(`Expired ${count} old suggestions`);
+    }
+    return count;
+  }
+
+  /**
+   * Transform a CREATE_TASK suggestion to UPDATE_TASK targeting an existing issue.
+   * Used when a duplicate is detected and user chooses to update the existing task.
+   */
+  async transformToUpdate(
+    suggestionId: string,
+    targetExternalTaskKey: string,
+    organizationId: string,
+  ): Promise<SuggestionWithDetails | null> {
+    // First get the current suggestion
+    const existing = await this.getById(suggestionId, organizationId);
+    if (!existing) {
+      this.logger.warn(`Suggestion ${suggestionId} not found for transform`);
+      return null;
+    }
+
+    if (existing.status !== 'PENDING') {
+      this.logger.warn(
+        `Cannot transform suggestion ${suggestionId} - status is ${existing.status}`,
+      );
+      return existing;
+    }
+
+    // Update the suggestion to be an UPDATE_TASK type
+    const [updated] = await this.drizzle.db
+      .update(taskSuggestions)
+      .set({
+        type: 'UPDATE_TASK',
+        // Store the key as the target - the executor will resolve the actual ID
+        targetExternalTaskId: targetExternalTaskKey,
+        // Clear duplicate indicator since user has made their choice
+        duplicateIndicator: null,
+      })
+      .where(
+        and(
+          eq(taskSuggestions.id, suggestionId),
+          eq(taskSuggestions.organizationId, organizationId),
+        ),
+      )
+      .returning();
+
+    if (!updated) {
+      this.logger.error(`Failed to update suggestion ${suggestionId}`);
+      return null;
+    }
+
+    this.logger.log(
+      `Transformed suggestion ${suggestionId} to UPDATE_TASK targeting ${targetExternalTaskKey}`,
+    );
+
+    return this.getById(suggestionId, organizationId);
+  }
+}
