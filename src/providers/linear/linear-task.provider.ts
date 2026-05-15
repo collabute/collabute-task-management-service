@@ -53,10 +53,25 @@ interface LinearUser {
   active: boolean;
 }
 
+interface LinearWorkflowState {
+  id: string;
+  name: string;
+  type?: string;
+}
+
 interface LinearGraphQLError {
   message: string;
   extensions?: { code?: string; [key: string]: unknown };
 }
+
+const LINEAR_STATE_TYPES_BY_STATUS: Record<NormalizedTaskStatus, string[]> = {
+  BACKLOG: ['backlog', 'triage'],
+  TODO: ['unstarted'],
+  IN_PROGRESS: ['started'],
+  IN_REVIEW: [],
+  DONE: ['completed'],
+  CANCELLED: ['canceled'],
+};
 
 @Injectable()
 export class LinearTaskProvider implements TaskProvider {
@@ -194,6 +209,7 @@ export class LinearTaskProvider implements TaskProvider {
         priority: fields.priority,
         dueDate: fields.dueDate,
         hasAssigneeId: typeof fields.assigneeId === 'string' && fields.assigneeId.length > 0,
+        hasStateId: typeof fields.stateId === 'string' && fields.stateId.length > 0,
       };
     }
 
@@ -285,6 +301,65 @@ export class LinearTaskProvider implements TaskProvider {
     return this.toNormalizedTask(data.issueCreate.issue);
   }
 
+  private async resolveStateIdForStatus(
+    externalId: string,
+    status: NormalizedTaskStatus,
+  ): Promise<string> {
+    const query = `
+      query($id: String!) {
+        issue(id: $id) {
+          team {
+            states {
+              nodes {
+                id
+                name
+                type
+              }
+            }
+          }
+        }
+      }
+    `;
+
+    const data = await this.executeQuery<{
+      issue?: {
+        team?: {
+          states?: { nodes: LinearWorkflowState[] };
+        };
+      } | null;
+    }>(query, { id: externalId }, 'issueWorkflowStates');
+
+    const states = data.issue?.team?.states?.nodes ?? [];
+    if (states.length === 0) {
+      throw new BadRequestException({
+        code: 'LINEAR_WORKFLOW_STATES_UNAVAILABLE',
+        message: 'Unable to load Linear workflow states for this task.',
+      });
+    }
+
+    const targetName = mapStatusToLinear(status).toLowerCase();
+    const exactNameMatch = states.find((state) => state.name.toLowerCase() === targetName);
+    if (exactNameMatch) return exactNameMatch.id;
+
+    const targetTypes = LINEAR_STATE_TYPES_BY_STATUS[status];
+    const typeMatch = states.find(
+      (state) => state.type && targetTypes.includes(state.type.toLowerCase()),
+    );
+    if (typeMatch) return typeMatch.id;
+
+    const normalizedNameMatch = states.find((state) => mapStatusFromLinear(state.name) === status);
+    if (normalizedNameMatch) return normalizedNameMatch.id;
+
+    throw new BadRequestException({
+      code: 'LINEAR_STATUS_NOT_AVAILABLE',
+      message: `Linear workflow does not have a state matching ${status}.`,
+      details: {
+        requestedStatus: status,
+        availableStates: states.map((state) => state.name),
+      },
+    });
+  }
+
   async updateTask(externalId: string, updates: UpdateTaskInput): Promise<NormalizedTask> {
     const mutation = `
       mutation($id: String!, $input: IssueUpdateInput!) {
@@ -306,8 +381,21 @@ export class LinearTaskProvider implements TaskProvider {
     if (updates.assigneeExternalId !== undefined) input.assigneeId = updates.assigneeExternalId;
     if (updates.priority !== undefined) input.priority = mapPriorityToLinear(updates.priority);
     if (updates.dueDate !== undefined) input.dueDate = updates.dueDate?.toISOString() ?? null;
+    if (updates.status !== undefined) {
+      input.stateId = await this.resolveStateIdForStatus(externalId, updates.status);
+    }
 
-    this.logger.log(`Linear issueUpdate request ${JSON.stringify(this.summarizeVariables({ id: externalId, input }))}`);
+    if (Object.keys(input).length === 0) {
+      const task = await this.getTask(externalId);
+      if (!task) {
+        throw new BadRequestException('No Linear issue found to update');
+      }
+      return task;
+    }
+
+    this.logger.log(
+      `Linear issueUpdate request ${JSON.stringify(this.summarizeVariables({ id: externalId, input }))}`,
+    );
 
     const data = await this.executeQuery<{
       issueUpdate: { success: boolean; issue?: LinearIssue };

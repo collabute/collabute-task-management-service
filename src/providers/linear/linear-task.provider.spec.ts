@@ -57,10 +57,76 @@ describe('LinearTaskProvider', () => {
             priority: 2,
             dueDate: '2026-04-29T12:00:00.000Z',
             hasAssigneeId: true,
+            hasStateId: false,
           },
         },
       },
     });
     expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('sends Linear workflow stateId when updating a normalized status', async () => {
+    const fetchMock = jest
+      .fn()
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          data: {
+            issue: {
+              team: {
+                states: {
+                  nodes: [
+                    { id: 'state_todo', name: 'Todo', type: 'unstarted' },
+                    { id: 'state_started', name: 'In Progress', type: 'started' },
+                    { id: 'state_done', name: 'Done', type: 'completed' },
+                  ],
+                },
+              },
+            },
+          },
+        }),
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          data: {
+            issueUpdate: {
+              success: true,
+              issue: {
+                id: 'issue_123',
+                identifier: 'COL-485',
+                title: 'Fix status saving',
+                description: null,
+                url: 'https://linear.app/collabute/issue/COL-485',
+                priority: 0,
+                state: { id: 'state_done', name: 'Done' },
+                dueDate: null,
+                createdAt: '2026-05-15T10:00:00.000Z',
+                updatedAt: '2026-05-15T10:01:00.000Z',
+              },
+            },
+          },
+        }),
+      });
+    global.fetch = fetchMock as never;
+
+    const provider = new LinearTaskProvider();
+    await provider.initialize({
+      organizationId: 'org_123',
+      connectionId: 'conn_123',
+      accessToken: 'lin_api_test_secret',
+    });
+
+    const task = await provider.updateTask('issue_123', { status: 'DONE' });
+
+    expect(task.status).toBe('DONE');
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+
+    const updateRequest = fetchMock.mock.calls[1]?.[1] as RequestInit;
+    const updateBody = JSON.parse(updateRequest.body as string) as {
+      variables: { input: Record<string, unknown> };
+    };
+
+    expect(updateBody.variables.input).toEqual({ stateId: 'state_done' });
   });
 });
