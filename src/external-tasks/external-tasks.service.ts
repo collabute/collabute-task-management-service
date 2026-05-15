@@ -978,7 +978,7 @@ export class ExternalTasksService {
 
   /**
    * Get AI-powered assignee suggestions for a task.
-   * Combines Linear team members, Neo4j graph context, and AI reasoning.
+   * Combines Linear team members, memory graph context, and AI reasoning.
    */
   async getAutoAssignSuggestions(
     organizationId: string,

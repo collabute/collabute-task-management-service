@@ -74,6 +74,13 @@ export class HttpExceptionFilter implements ExceptionFilter {
             ? (response.error as Record<string, unknown>)
             : null;
 
+        const message =
+          typeof response.message === 'string'
+            ? response.message
+            : typeof nestedError?.message === 'string'
+              ? nestedError.message
+              : exception.message;
+
         return {
           code:
             (typeof response.code === 'string'
@@ -81,31 +88,25 @@ export class HttpExceptionFilter implements ExceptionFilter {
               : typeof nestedError?.code === 'string'
                 ? nestedError.code
                 : this.getErrorCode(status)) || this.getErrorCode(status),
-          message:
-            (typeof response.message === 'string'
-              ? response.message
-              : typeof nestedError?.message === 'string'
-                ? nestedError.message
-                : exception.message) || exception.message,
+          message: this.sanitizeMessage(status, message || exception.message),
           details:
-            response.details ??
-            (nestedError && 'details' in nestedError ? nestedError.details : undefined),
+            status >= HttpStatus.INTERNAL_SERVER_ERROR
+              ? undefined
+              : response.details ??
+                (nestedError && 'details' in nestedError ? nestedError.details : undefined),
         };
       }
 
       return {
         code: this.getErrorCode(status),
-        message: exception.message,
+        message: this.sanitizeMessage(status, exception.message),
       };
     }
 
     if (exception instanceof Error) {
       return {
         code: this.getErrorCode(status),
-        message:
-          status >= HttpStatus.INTERNAL_SERVER_ERROR
-            ? 'Internal server error'
-            : exception.message,
+        message: this.sanitizeMessage(status, exception.message),
       };
     }
 
@@ -113,6 +114,14 @@ export class HttpExceptionFilter implements ExceptionFilter {
       code: this.getErrorCode(status),
       message: 'Internal server error',
     };
+  }
+
+  private sanitizeMessage(status: number, message: string): string {
+    if (status >= HttpStatus.INTERNAL_SERVER_ERROR) {
+      return 'Internal server error';
+    }
+
+    return message;
   }
 
   private getErrorCode(status: number): string {
