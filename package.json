@@ -26,9 +26,9 @@
     "test:cov": "jest --coverage",
     "test:debug": "node --inspect-brk -r tsconfig-paths/register -r ts-node/register node_modules/.bin/jest --runInBand",
     "test:e2e": "jest --config ./test/jest-e2e.json",
-    "db:generate": "drizzle-kit generate",
-    "db:migrate": "drizzle-kit migrate",
-    "db:push": "drizzle-kit push",
+    "db:generate": "bun run scripts/schema-owner-guard.ts db:generate",
+    "db:migrate": "bun run scripts/schema-owner-guard.ts db:migrate",
+    "db:push": "bun run scripts/schema-owner-guard.ts db:push",
     "db:studio": "drizzle-kit studio"
   },
   "dependencies": {
