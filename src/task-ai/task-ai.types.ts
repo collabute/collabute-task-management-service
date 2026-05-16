@@ -59,8 +59,19 @@ const RetrievalConfigSchema = z
   .union([MemoryFirstRetrievalConfigSchema, LegacyRetrievalConfigSchema])
   .optional();
 
+const IntegrationMentionProviderSchema = z.enum([
+  'google_calendar',
+  'linear',
+  'jira',
+  'slack',
+  'vercel',
+  'github',
+  'posthog',
+]);
+
 const ProviderContextSchema = z
   .object({
+    mentionedIntegrations: z.array(IntegrationMentionProviderSchema).optional(),
     posthog: z
       .object({
         projectId: z.string().min(1).optional(),

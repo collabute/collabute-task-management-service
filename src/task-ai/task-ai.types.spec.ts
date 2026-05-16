@@ -31,6 +31,38 @@ describe('Task AI request validation', () => {
     expect(result.data.retrieval?.mode).toBe('memory_first');
   });
 
+  it('preserves mentioned integrations in provider context', () => {
+    const result = TaskListChatRequestSchema.safeParse({
+      message: 'Check PostHog and Linear work',
+      providerType: 'linear',
+      providerContext: {
+        mentionedIntegrations: ['posthog', 'linear'],
+        posthog: { projectId: '305636' },
+      },
+      retrieval: {
+        mode: 'memory_first',
+        contextScope: 'task-list',
+        query: 'Check PostHog and Linear work',
+        thresholds: {
+          minScoreToAnswer: 0.62,
+          minItemsToSkipFallback: 3,
+        },
+        limits: {
+          memoryTopK: 12,
+          fallbackTopK: 8,
+        },
+      },
+    });
+
+    expect(result.success).toBe(true);
+    if (!result.success) {
+      throw result.error;
+    }
+
+    expect(result.data.providerContext?.mentionedIntegrations).toEqual(['posthog', 'linear']);
+    expect(result.data.providerContext?.posthog?.projectId).toBe('305636');
+  });
+
   it('requires a taskId for task-scoped memory-first retrieval', () => {
     const result = TaskChatBodySchema.safeParse({
       message: 'Draft an update',

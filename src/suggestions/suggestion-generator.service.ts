@@ -174,7 +174,7 @@ export class SuggestionGeneratorService {
         },
       });
 
-      // Fetch organizational context from Neo4j graph + memory injection in parallel
+      // Fetch organizational context from the memory graph + memory injection in parallel
       const graphSpan = trace?.span({ name: 'fetch-graph-context' });
       const [graphContext, memoryContext] = await Promise.all([
         this.fetchSuggestionContext(enrichedInput),
@@ -284,7 +284,7 @@ export class SuggestionGeneratorService {
 
       this.logger.log(`Generated ${createdIds.length} suggestions for meeting ${input.meetingId}`);
 
-      // Publish trace to Neo4j graph
+      // Publish trace to context graph
       void this.contextPublisher.publishSuggestionGenerated({
         traceId: trace?.id ?? `suggestion_${input.meetingId}_${Date.now()}`,
         organizationId: input.organizationId,
@@ -738,7 +738,7 @@ Return an empty array [] if no actionable items found.`;
       prompt += `## Organizational Memory Context\n${memoryAddendum}\n\n`;
     }
 
-    // Add organizational context from Neo4j graph
+    // Add organizational context from the memory graph
     if (graphContext) {
       // Recent team decisions for context and alignment
       if (graphContext.recentDecisions.length > 0) {
@@ -790,7 +790,7 @@ Return an empty array [] if no actionable items found.`;
   }
 
   /**
-   * Fetch organizational context from Gateway's Neo4j graph
+   * Fetch organizational context from Gateway's memory graph
    * Returns recent decisions and past suggestion outcomes for smarter suggestions
    */
   private async fetchSuggestionContext(

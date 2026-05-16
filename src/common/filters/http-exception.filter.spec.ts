@@ -78,4 +78,57 @@ describe('HttpExceptionFilter', () => {
       path: '/api/test',
     });
   });
+
+  it('sanitizes structured 5xx HttpException messages and details', () => {
+    filter.catch(
+      new BadRequestException({
+        code: 'VALIDATION_FAILED',
+        message: 'Validation failed',
+        details: { field: ['required'] },
+      }),
+      createMockHost(),
+    );
+
+    expect(mockResponse.status).toHaveBeenCalledWith(400);
+    expect(mockResponse.json).toHaveBeenCalledWith({
+      success: false,
+      error: {
+        code: 'VALIDATION_FAILED',
+        message: 'Validation failed',
+        details: { field: ['required'] },
+      },
+      requestId: 'req_task_123',
+      timestamp: expect.any(String),
+      path: '/api/test',
+    });
+
+    mockResponse.status.mockClear();
+    mockResponse.json.mockClear();
+
+    filter.catch(
+      new (class extends BadRequestException {
+        override getStatus() {
+          return 500;
+        }
+      })({
+        code: 'INTERNAL_SERVER_ERROR',
+        message: 'relation "task_embeddings" does not exist',
+        details: { table: 'task_embeddings' },
+      }),
+      createMockHost(),
+    );
+
+    expect(mockResponse.status).toHaveBeenCalledWith(500);
+    expect(mockResponse.json).toHaveBeenCalledWith({
+      success: false,
+      error: {
+        code: 'INTERNAL_SERVER_ERROR',
+        message: 'Internal server error',
+        details: undefined,
+      },
+      requestId: 'req_task_123',
+      timestamp: expect.any(String),
+      path: '/api/test',
+    });
+  });
 });
