@@ -10,7 +10,11 @@ import { taskConversations } from '../database/schema/task-conversations';
 import { taskListConversations } from '../database/schema/task-list-conversations';
 import { ExternalTasksService } from '../external-tasks/external-tasks.service';
 import { RedisService } from '../redis/redis.service';
-import { GatewayMemoryClient } from '../common/clients/gateway-memory.client';
+import {
+  GatewayMemoryClient,
+  type AutonomyDecision,
+  type TrustOutcome,
+} from '../common/clients/gateway-memory.client';
 import { McpToolBridgeClient } from '../common/clients/mcp-tool-bridge.client';
 import type {
   TaskContext,
@@ -34,6 +38,17 @@ const DEFAULT_MODEL = 'openai/gpt-5.4-mini';
 const MAX_COMMENTS = 10;
 const MAX_HISTORY = 20;
 const STALE_THRESHOLD_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
+const ROLE_ORDER = ['member', 'admin', 'owner'] as const;
+const TASK_WRITE_PERMISSIONS = new Set(['task:create', 'task:sync']);
+const TASK_RATE_LIMITS: Record<
+  'createTask' | 'bulkCreateTasks' | 'updateTask' | 'assignTask',
+  { windowMs: number; maxCalls: number }
+> = {
+  createTask: { windowMs: 60_000, maxCalls: 15 },
+  bulkCreateTasks: { windowMs: 60_000, maxCalls: 8 },
+  updateTask: { windowMs: 60_000, maxCalls: 20 },
+  assignTask: { windowMs: 60_000, maxCalls: 20 },
+};
 
 const InsightOutputSchema = z.object({
   insight: z.string().describe('1-2 sentence summary of the task state. Note blockers, staleness, or next steps.'),
@@ -53,6 +68,8 @@ interface UserContext {
   userId: string;
   organizationId: string;
   userEmail: string;
+  role?: string | null;
+  permissions?: string[];
 }
 
 @Injectable()
@@ -588,7 +605,7 @@ export class TaskAiService {
       );
     }
 
-    return {
+    const preview = {
       type: 'task_preview',
       action: 'create',
       pendingId,
@@ -602,6 +619,8 @@ export class TaskAiService {
       },
       requiresConfirmation: true,
     };
+
+    return this.maybeAutoExecutePreparedTaskAction(userContext, pendingId, pending, preview);
   }
 
   private async executePrepareBulkCreateTasks(
@@ -672,7 +691,7 @@ export class TaskAiService {
       );
     }
 
-    return {
+    const preview = {
       type: 'bulk_task_preview',
       action: 'create',
       pendingId,
@@ -687,6 +706,8 @@ export class TaskAiService {
       count: tasks.length,
       requiresConfirmation: true,
     };
+
+    return this.maybeAutoExecutePreparedTaskAction(userContext, pendingId, pending, preview);
   }
 
   private async executePrepareUpdateTask(
@@ -748,7 +769,7 @@ export class TaskAiService {
       );
     }
 
-    return {
+    const preview = {
       type: 'task_preview',
       action: 'update',
       pendingId,
@@ -757,6 +778,8 @@ export class TaskAiService {
       proposedChanges,
       requiresConfirmation: true,
     };
+
+    return this.maybeAutoExecutePreparedTaskAction(userContext, pendingId, pending, preview);
   }
 
   private async executePrepareAssignTask(
@@ -812,7 +835,7 @@ export class TaskAiService {
       );
     }
 
-    return {
+    const preview = {
       type: 'task_preview',
       action: 'assign',
       pendingId,
@@ -824,6 +847,57 @@ export class TaskAiService {
       },
       requiresConfirmation: true,
     };
+
+    return this.maybeAutoExecutePreparedTaskAction(userContext, pendingId, pending, preview);
+  }
+
+  private async maybeAutoExecutePreparedTaskAction(
+    userContext: UserContext,
+    pendingId: string,
+    pending: PendingTaskAction,
+    preview: Record<string, unknown>,
+  ): Promise<Record<string, unknown>> {
+    const decision = await this.gatewayMemory.evaluateTrust({
+      userId: userContext.userId,
+      organizationId: userContext.organizationId,
+      actionKind: `task.${pending.action}`,
+      surface: 'task_ai',
+      toolRisk: 'mutate_internal',
+      provider: pending.providerType,
+      reversible: this.isReversibleTrustAction(pending),
+      destructive: false,
+      bulk: pending.action === 'bulk_create',
+      ambiguous: false,
+      confidence: 0.9,
+    });
+
+    if (!decision.allowed) {
+      return this.withAutonomyMetadata(preview, decision, true);
+    }
+
+    if (!this.redis.isAvailable()) {
+      return this.withAutonomyMetadata(
+        preview,
+        {
+          ...decision,
+          allowed: false,
+          mode: 'confirm_preview',
+          reason: 'Confirmation service is unavailable.',
+          reasons: ['Confirmation service is unavailable.', ...decision.reasons],
+        },
+        true,
+      );
+    }
+
+    const result = await this.executeConfirmAction(userContext, {
+      pendingId,
+      confirmed: true,
+      modifications: {},
+      autoExecuted: true,
+      autonomyDecision: decision,
+    });
+
+    return this.withAutonomyMetadata(result, decision, false);
   }
 
   // ══════════════════════════════════════════════════════════════
@@ -850,6 +924,8 @@ export class TaskAiService {
     const pendingId = String(args.pendingId ?? '').trim();
     const confirmed = args.confirmed === true;
     const modifications = (args.modifications as Record<string, unknown>) ?? {};
+    const autoExecuted = args.autoExecuted === true;
+    const autonomyDecision = args.autonomyDecision as AutonomyDecision | undefined;
 
     if (!pendingId) return { type: 'task_executed', error: 'Missing pendingId' };
 
@@ -869,32 +945,73 @@ export class TaskAiService {
       return { type: 'task_cancelled', message: 'Unauthorized' };
     }
 
-    await this.redis.del(`${PENDING_ACTION_KEY_PREFIX}${pendingId}`);
-
     if (!confirmed) {
-      return { type: 'task_cancelled', message: 'Action cancelled by user' };
+      await this.redis.del(`${PENDING_ACTION_KEY_PREFIX}${pendingId}`);
+      await this.recordTrustOutcomeForPending(
+        userContext,
+        pending,
+        'dismissed',
+        modifications,
+        autoExecuted,
+      );
+      return this.withOptionalAutonomyMetadata(
+        { type: 'task_cancelled', message: 'Action cancelled by user' },
+        autonomyDecision,
+        false,
+      );
     }
+
+    const authorization = this.authorizePendingTaskAction(userContext);
+    if (!authorization.allowed) {
+      return this.withOptionalAutonomyMetadata(
+        this.createToolAuthorizationErrorResult(authorization.reason),
+        autonomyDecision,
+        false,
+      );
+    }
+
+    const rateLimit = await this.checkPendingActionRateLimit(userContext, pending);
+    if (!rateLimit.allowed) {
+      return this.withOptionalAutonomyMetadata(
+        this.createToolRateLimitErrorResult(rateLimit.retryAfterMs),
+        autonomyDecision,
+        false,
+      );
+    }
+
+    await this.redis.del(`${PENDING_ACTION_KEY_PREFIX}${pendingId}`);
 
     const providerType = pending.providerType ?? ('LINEAR' as TaskProviderType);
 
     try {
+      let result: Record<string, unknown>;
       if (pending.action === 'create') {
-        return await this.executeCreate(pending, modifications, providerType);
+        result = await this.executeCreate(pending, modifications, providerType);
+      } else if (pending.action === 'bulk_create') {
+        result = await this.executeBulkCreate(pending, modifications, providerType);
+      } else if (pending.action === 'update') {
+        result = await this.executeUpdate(pending, modifications);
+      } else if (pending.action === 'assign') {
+        result = await this.executeAssign(pending, modifications);
+      } else {
+        return this.withOptionalAutonomyMetadata(
+          { type: 'task_cancelled', message: 'Unknown action' },
+          autonomyDecision,
+          false,
+        );
       }
 
-      if (pending.action === 'bulk_create') {
-        return await this.executeBulkCreate(pending, modifications, providerType);
+      if (!result.error) {
+        await this.recordTrustOutcomeForPending(
+          userContext,
+          pending,
+          this.getTrustOutcomeForPending(pending, modifications),
+          modifications,
+          autoExecuted,
+        );
       }
 
-      if (pending.action === 'update') {
-        return await this.executeUpdate(pending, modifications);
-      }
-
-      if (pending.action === 'assign') {
-        return await this.executeAssign(pending, modifications);
-      }
-
-      return { type: 'task_cancelled', message: 'Unknown action' };
+      return this.withOptionalAutonomyMetadata(result, autonomyDecision, false);
     } catch (error) {
       const executionError = this.formatExecutionError(error);
       const logLine = `Confirm action error action=${pending.action} provider=${providerType} status=${
@@ -909,13 +1026,17 @@ export class TaskAiService {
         this.logger.warn(logLine);
       }
 
-      return {
-        type: 'task_executed',
-        error: executionError.message,
-        code: executionError.code,
-        errorCode: executionError.code,
-        details: executionError.details,
-      };
+      return this.withOptionalAutonomyMetadata(
+        {
+          type: 'task_executed',
+          error: executionError.message,
+          code: executionError.code,
+          errorCode: executionError.code,
+          details: executionError.details,
+        },
+        autonomyDecision,
+        false,
+      );
     }
   }
 
@@ -1157,6 +1278,261 @@ export class TaskAiService {
         url: task.externalUrl,
       },
     };
+  }
+
+  private isReversibleTrustAction(pending: PendingTaskAction): boolean {
+    return pending.action === 'create' || pending.action === 'update' || pending.action === 'assign';
+  }
+
+  private authorizePendingTaskAction(userContext: UserContext): { allowed: boolean; reason?: string } {
+    const permissions = userContext.permissions ?? [];
+    if (permissions.length === 0) {
+      return { allowed: true };
+    }
+
+    if (this.hasRoleAtLeast(userContext.role, 'admin')) {
+      return { allowed: true };
+    }
+
+    const hasTaskWritePermission = permissions.some((permission) =>
+      TASK_WRITE_PERMISSIONS.has(permission),
+    );
+
+    return hasTaskWritePermission
+      ? { allowed: true }
+      : { allowed: false, reason: 'You do not have permission to modify tasks.' };
+  }
+
+  private hasRoleAtLeast(
+    role: string | null | undefined,
+    minimum: (typeof ROLE_ORDER)[number],
+  ): boolean {
+    const normalizedRole = (role ?? 'member').toLowerCase() as (typeof ROLE_ORDER)[number];
+    const roleIndex = ROLE_ORDER.indexOf(normalizedRole);
+    const minimumIndex = ROLE_ORDER.indexOf(minimum);
+    return roleIndex >= minimumIndex;
+  }
+
+  private async checkPendingActionRateLimit(
+    userContext: UserContext,
+    pending: PendingTaskAction,
+  ): Promise<{ allowed: boolean; retryAfterMs?: number }> {
+    if (!this.redis.isAvailable()) {
+      return { allowed: true };
+    }
+
+    const toolName = this.getPendingActionRateLimitToolName(pending.action);
+    const config = TASK_RATE_LIMITS[toolName];
+    const now = Date.now();
+    const bucketStart = Math.floor(now / config.windowMs) * config.windowMs;
+    const key = `ratelimit:tool:${toolName}:${userContext.userId}:${bucketStart}`;
+    const count = await this.redis.incr(key);
+
+    if (count === 1) {
+      await this.redis.expire(key, Math.ceil(config.windowMs / 1000));
+    }
+
+    if (count <= config.maxCalls) {
+      return { allowed: true };
+    }
+
+    const ttlSeconds = await this.redis.ttl(key);
+    return {
+      allowed: false,
+      retryAfterMs: ttlSeconds > 0 ? ttlSeconds * 1000 : config.windowMs,
+    };
+  }
+
+  private getPendingActionRateLimitToolName(
+    action: PendingTaskAction['action'],
+  ): keyof typeof TASK_RATE_LIMITS {
+    switch (action) {
+      case 'create':
+        return 'createTask';
+      case 'bulk_create':
+        return 'bulkCreateTasks';
+      case 'update':
+        return 'updateTask';
+      case 'assign':
+        return 'assignTask';
+    }
+  }
+
+  private createToolAuthorizationErrorResult(reason?: string): Record<string, unknown> {
+    return {
+      type: 'task_executed',
+      error: reason ?? 'You do not have permission to modify tasks.',
+      code: 'TASK_PERMISSION_DENIED',
+      errorCode: 'TASK_PERMISSION_DENIED',
+    };
+  }
+
+  private createToolRateLimitErrorResult(retryAfterMs?: number): Record<string, unknown> {
+    const retryAfterSeconds = retryAfterMs ? Math.ceil(retryAfterMs / 1000) : undefined;
+    return {
+      type: 'task_executed',
+      error:
+        retryAfterSeconds && retryAfterSeconds > 0
+          ? `Rate limit exceeded for task actions. Please try again in ${retryAfterSeconds}s.`
+          : 'Rate limit exceeded for task actions. Please try again later.',
+      code: 'TASK_RATE_LIMITED',
+      errorCode: 'TASK_RATE_LIMITED',
+      details: { retryAfterMs },
+    };
+  }
+
+  private getTrustOutcomeForPending(
+    pending: PendingTaskAction,
+    modifications: Record<string, unknown>,
+  ): TrustOutcome {
+    return this.countMeaningfulModificationFields(pending, modifications) > 0
+      ? 'edited'
+      : 'accepted';
+  }
+
+  private async recordTrustOutcomeForPending(
+    userContext: UserContext,
+    pending: PendingTaskAction,
+    outcome: TrustOutcome,
+    modifications: Record<string, unknown>,
+    autoExecuted: boolean,
+  ): Promise<void> {
+    await this.gatewayMemory.recordTrustOutcome({
+      userId: userContext.userId,
+      organizationId: userContext.organizationId,
+      outcome,
+      actionKind: `task.${pending.action}`,
+      surface: 'task_ai',
+      toolRisk: 'mutate_internal',
+      provider: pending.providerType,
+      targetType: pending.action === 'bulk_create' ? 'task_batch' : 'task',
+      autoExecuted,
+      metadata: {
+        modificationCount: this.countMeaningfulModificationFields(pending, modifications),
+        isBulkAction: pending.action === 'bulk_create',
+        itemCount: pending.action === 'bulk_create' ? pending.payload.tasks.length : 1,
+      },
+    });
+  }
+
+  private withAutonomyMetadata(
+    result: Record<string, unknown>,
+    decision: AutonomyDecision,
+    requiresConfirmation: boolean,
+  ): Record<string, unknown> {
+    return {
+      ...result,
+      autonomyDecision: decision,
+      trustLevel: decision.trust.level,
+      requiresConfirmation,
+    };
+  }
+
+  private withOptionalAutonomyMetadata(
+    result: Record<string, unknown>,
+    decision: AutonomyDecision | undefined,
+    requiresConfirmation: boolean,
+  ): Record<string, unknown> {
+    return decision ? this.withAutonomyMetadata(result, decision, requiresConfirmation) : result;
+  }
+
+  private countMeaningfulModificationFields(
+    pending: PendingTaskAction,
+    modifications: Record<string, unknown>,
+  ): number {
+    switch (pending.action) {
+      case 'create':
+        return this.countTaskFieldDiffs(modifications, pending.payload, [
+          'title',
+          'description',
+          'priority',
+          'assigneeEmail',
+          'assigneeExternalId',
+          'assigneeName',
+          'dueDate',
+          'projectId',
+        ]);
+      case 'bulk_create': {
+        const taskModifications = Array.isArray(modifications.tasks) ? modifications.tasks : [];
+        return taskModifications.reduce((total, item, index) => {
+          if (!item || typeof item !== 'object') return total;
+          const preparedTask = pending.payload.tasks[index];
+          if (!preparedTask) return total + Object.keys(item as Record<string, unknown>).length;
+          return (
+            total +
+            this.countTaskFieldDiffs(item as Record<string, unknown>, preparedTask, [
+              'title',
+              'description',
+              'priority',
+              'assigneeEmail',
+              'assigneeExternalId',
+              'assigneeName',
+              'dueDate',
+              'projectId',
+            ])
+          );
+        }, 0);
+      }
+      case 'update':
+        return this.countTaskFieldDiffs(
+          modifications,
+          {
+            ...pending.payload.currentValues,
+            ...pending.payload.proposedChanges,
+          },
+          ['title', 'description', 'priority', 'status', 'dueDate'],
+        );
+      case 'assign':
+        return this.countTaskFieldDiffs(modifications, {
+          assigneeEmail: pending.payload.newAssigneeEmail,
+          assigneeExternalId: pending.payload.newAssigneeExternalId,
+          assigneeName: pending.payload.newAssigneeName,
+        }, ['assigneeEmail', 'assigneeExternalId', 'assigneeName']);
+    }
+  }
+
+  private countTaskFieldDiffs(
+    modifications: Record<string, unknown>,
+    prepared: Record<string, unknown>,
+    fields: string[],
+  ): number {
+    return fields.reduce((total, field) => {
+      if (!Object.prototype.hasOwnProperty.call(modifications, field)) {
+        return total;
+      }
+
+      const submitted = this.normalizeTrustComparableValue(field, modifications[field]);
+      const expected = this.normalizeTrustComparableValue(field, prepared[field]);
+      return submitted === expected ? total : total + 1;
+    }, 0);
+  }
+
+  private normalizeTrustComparableValue(field: string, value: unknown): string | undefined {
+    if (value === undefined || value === null) {
+      return undefined;
+    }
+
+    if (value instanceof Date) {
+      return Number.isNaN(value.getTime()) ? undefined : value.toISOString();
+    }
+
+    if (field === 'dueDate') {
+      const text = String(value).trim();
+      if (!text) return undefined;
+      const parsed = new Date(text);
+      return Number.isNaN(parsed.getTime()) ? text : parsed.toISOString();
+    }
+
+    if (typeof value === 'string') {
+      const text = value.trim();
+      return text.length > 0 ? text : undefined;
+    }
+
+    if (typeof value === 'number' || typeof value === 'boolean') {
+      return String(value);
+    }
+
+    return JSON.stringify(value);
   }
 
   // ══════════════════════════════════════════════════════════════

@@ -77,6 +77,8 @@ export class TaskAiController {
         userId: user.id,
         userEmail: (user as RequestUser & { email?: string }).email ?? 'unknown@example.com',
         organizationId: user.organizationId,
+        role: user.role,
+        permissions: user.permissions,
       };
 
       const generator = this.taskAiService.streamTaskListChat(parsed, userContext);
@@ -141,6 +143,8 @@ export class TaskAiController {
       userId: user.id,
       userEmail: (user as RequestUser & { email?: string }).email ?? 'unknown@example.com',
       organizationId: user.organizationId,
+      role: user.role,
+      permissions: user.permissions,
     };
 
     return this.taskAiService.confirmAction(
@@ -210,6 +214,8 @@ export class TaskAiController {
         userId: user.id,
         userEmail: (user as RequestUser & { email?: string }).email ?? 'unknown@example.com',
         organizationId: user.organizationId,
+        role: user.role,
+        permissions: user.permissions,
       };
 
       const generator = this.taskAiService.streamChat(parsed, userContext);
