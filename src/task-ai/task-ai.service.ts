@@ -28,11 +28,12 @@ import type {
   PendingCreateTask,
   PendingBulkCreateTasks,
 } from './pending-action.types';
-import {
-  PENDING_ACTION_TTL_SECONDS,
-  PENDING_ACTION_KEY_PREFIX,
-} from './pending-action.types';
-import type { NormalizedTaskPriority, NormalizedTaskStatus, TaskProviderType } from '../providers/types';
+import { PENDING_ACTION_TTL_SECONDS, PENDING_ACTION_KEY_PREFIX } from './pending-action.types';
+import type {
+  NormalizedTaskPriority,
+  NormalizedTaskStatus,
+  TaskProviderType,
+} from '../providers/types';
 
 const DEFAULT_MODEL = 'openai/gpt-5.4-mini';
 const MAX_COMMENTS = 10;
@@ -50,8 +51,28 @@ const TASK_RATE_LIMITS: Record<
   assignTask: { windowMs: 60_000, maxCalls: 20 },
 };
 
+type IntegrationMentionProvider =
+  | 'google_calendar'
+  | 'linear'
+  | 'jira'
+  | 'slack'
+  | 'vercel'
+  | 'github'
+  | 'posthog';
+
+type TaskProviderPreference = 'LINEAR' | 'JIRA';
+
+interface TaskToolSessionContext {
+  meetingId?: string;
+  taskId?: string;
+  posthogProjectId?: string;
+  taskProviderType?: TaskProviderPreference;
+}
+
 const InsightOutputSchema = z.object({
-  insight: z.string().describe('1-2 sentence summary of the task state. Note blockers, staleness, or next steps.'),
+  insight: z
+    .string()
+    .describe('1-2 sentence summary of the task state. Note blockers, staleness, or next steps.'),
   suggestions: z
     .array(
       z.object({
@@ -163,23 +184,73 @@ export class TaskAiService {
     organizationId: string,
   ): Promise<{ provider: 'LINEAR' | 'JIRA' | null; error?: string }> {
     // Check Jira first (same order as meeting service)
-    const jiraConn = await this.externalTasksService.getConnection(organizationId, 'JIRA' as TaskProviderType);
+    const jiraConn = await this.externalTasksService.getConnection(
+      organizationId,
+      'JIRA' as TaskProviderType,
+    );
     if (jiraConn) return { provider: 'JIRA' };
 
-    const linearConn = await this.externalTasksService.getConnection(organizationId, 'LINEAR' as TaskProviderType);
+    const linearConn = await this.externalTasksService.getConnection(
+      organizationId,
+      'LINEAR' as TaskProviderType,
+    );
     if (linearConn) return { provider: 'LINEAR' };
 
     return { provider: null, error: 'No task provider connected' };
   }
 
-  private createNotConnectedResponse(type: string) {
+  private createNotConnectedResponse(type: string, providerType?: TaskProviderPreference) {
+    const provider =
+      providerType === 'JIRA'
+        ? { integrationType: 'jira', integrationName: 'Jira' }
+        : providerType === 'LINEAR'
+          ? { integrationType: 'linear', integrationName: 'Linear' }
+          : { integrationType: 'linear', integrationName: 'Linear or Jira' };
+
     return {
-      type,
+      type: 'connect_prompt',
       notConnected: true,
-      integrationType: 'TASK_PROVIDER',
-      integrationName: 'Linear or Jira',
-      message: "You don't have Linear or Jira connected yet.",
+      integrationType: provider.integrationType,
+      integrationName: provider.integrationName,
+      reason: 'setup_required',
+      requiredAction: 'open_settings',
+      scope: 'tasks',
+      toolName: type,
+      message: `Connect ${provider.integrationName} to continue.`,
     };
+  }
+
+  private buildProviderMentionGuidance(mentions: IntegrationMentionProvider[] | undefined): string {
+    const labels = (mentions ?? [])
+      .map((mention) => this.integrationMentionLabel(mention))
+      .filter((label): label is string => Boolean(label));
+
+    if (labels.length === 0) {
+      return '';
+    }
+
+    return `The user explicitly mentioned these integrations: ${labels.join(', ')}. Prefer those provider tools and evidence when they are relevant; do not drift to unrelated integrations.`;
+  }
+
+  private integrationMentionLabel(mention: IntegrationMentionProvider): string | null {
+    switch (mention) {
+      case 'google_calendar':
+        return 'Google Calendar';
+      case 'linear':
+        return 'Linear';
+      case 'jira':
+        return 'Jira';
+      case 'slack':
+        return 'Slack';
+      case 'vercel':
+        return 'Vercel';
+      case 'github':
+        return 'GitHub';
+      case 'posthog':
+        return 'PostHog';
+      default:
+        return null;
+    }
   }
 
   // ══════════════════════════════════════════════════════════════
@@ -221,9 +292,7 @@ export class TaskAiService {
     // Search by external key
     const { tasks } = await this.externalTasksService.listTasks(organizationId, { limit: 50 });
     const upper = trimmed.toUpperCase();
-    const found = tasks.find(
-      (t) => t.externalKey?.toUpperCase() === upper || t.id === trimmed,
-    );
+    const found = tasks.find((t) => t.externalKey?.toUpperCase() === upper || t.id === trimmed);
     return found ? { taskId: found.id, taskKey: found.externalKey } : null;
   }
 
@@ -233,14 +302,17 @@ export class TaskAiService {
 
   private buildTools(
     userContext: UserContext,
-    sessionContext?: { meetingId?: string; taskId?: string; posthogProjectId?: string },
+    sessionContext?: TaskToolSessionContext,
   ): Record<string, ToolDefinition> {
     return {
       fetchWorkspaceContext: {
         description:
           'Load workspace-specific memory and organizational context for this request. Use this early when you need personalized context before answering or using other tools.',
         inputSchema: z.object({
-          query: z.string().min(1).describe('The current user request or the specific context to load'),
+          query: z
+            .string()
+            .min(1)
+            .describe('The current user request or the specific context to load'),
         }),
         execute: async (args: unknown) => {
           const { query } = args as { query: string };
@@ -264,7 +336,9 @@ export class TaskAiService {
           return {
             type: 'workspace_context',
             contextAvailable: true,
-            summary: memory.systemPromptAddendum || 'No extra workspace context was found for this request.',
+            summary:
+              memory.systemPromptAddendum ||
+              'No extra workspace context was found for this request.',
             structuredContext: memory.structuredContext,
             sources: memory.sources,
             confidence: memory.confidence,
@@ -278,7 +352,12 @@ export class TaskAiService {
         inputSchema: z.object({}),
         execute: async () => {
           const { provider } = await this.getActiveTaskProvider(userContext.organizationId);
-          if (!provider) return this.createNotConnectedResponse('project_status');
+          if (!provider) {
+            return this.createNotConnectedResponse(
+              'project_status',
+              sessionContext?.taskProviderType,
+            );
+          }
 
           try {
             const stats = await this.externalTasksService.getTaskStats(userContext.organizationId);
@@ -300,7 +379,9 @@ export class TaskAiService {
         execute: async (args: unknown) => {
           const { includeCompleted, limit } = args as { includeCompleted: boolean; limit: number };
           const { provider } = await this.getActiveTaskProvider(userContext.organizationId);
-          if (!provider) return this.createNotConnectedResponse('my_tasks');
+          if (!provider) {
+            return this.createNotConnectedResponse('my_tasks', sessionContext?.taskProviderType);
+          }
 
           try {
             const data = await this.externalTasksService.getMyTasks(
@@ -337,7 +418,12 @@ export class TaskAiService {
         execute: async (args: unknown) => {
           const { limit } = args as { limit: number };
           const { provider } = await this.getActiveTaskProvider(userContext.organizationId);
-          if (!provider) return this.createNotConnectedResponse('overdue_tasks');
+          if (!provider) {
+            return this.createNotConnectedResponse(
+              'overdue_tasks',
+              sessionContext?.taskProviderType,
+            );
+          }
 
           try {
             const data = await this.externalTasksService.getOverdueTasks(
@@ -367,7 +453,12 @@ export class TaskAiService {
             };
           } catch (error) {
             this.logger.error(`Overdue tasks tool error: ${error}`);
-            return { type: 'overdue_tasks', tasks: [], total: 0, error: 'Failed to fetch overdue tasks' };
+            return {
+              type: 'overdue_tasks',
+              tasks: [],
+              total: 0,
+              error: 'Failed to fetch overdue tasks',
+            };
           }
         },
       },
@@ -382,7 +473,12 @@ export class TaskAiService {
         execute: async (args: unknown) => {
           const { hoursAgo, limit } = args as { hoursAgo: number; limit: number };
           const { provider } = await this.getActiveTaskProvider(userContext.organizationId);
-          if (!provider) return this.createNotConnectedResponse('recent_activity');
+          if (!provider) {
+            return this.createNotConnectedResponse(
+              'recent_activity',
+              sessionContext?.taskProviderType,
+            );
+          }
 
           try {
             const tasks = await this.externalTasksService.getRecentActivity(
@@ -413,14 +509,26 @@ export class TaskAiService {
         description:
           'Search/filter tasks by status and priority. Use when user asks to find specific tasks.',
         inputSchema: z.object({
-          status: z.string().optional().describe('Filter by status (BACKLOG, TODO, IN_PROGRESS, IN_REVIEW, DONE, CANCELLED)'),
-          priority: z.string().optional().describe('Filter by priority (NONE, LOW, MEDIUM, HIGH, URGENT)'),
+          status: z
+            .string()
+            .optional()
+            .describe('Filter by status (BACKLOG, TODO, IN_PROGRESS, IN_REVIEW, DONE, CANCELLED)'),
+          priority: z
+            .string()
+            .optional()
+            .describe('Filter by priority (NONE, LOW, MEDIUM, HIGH, URGENT)'),
           limit: z.number().min(1).max(30).default(15).describe('Max tasks to return'),
         }),
         execute: async (args: unknown) => {
-          const { status, priority, limit } = args as { status?: string; priority?: string; limit: number };
+          const { status, priority, limit } = args as {
+            status?: string;
+            priority?: string;
+            limit: number;
+          };
           const { provider } = await this.getActiveTaskProvider(userContext.organizationId);
-          if (!provider) return this.createNotConnectedResponse('task_search');
+          if (!provider) {
+            return this.createNotConnectedResponse('task_search', sessionContext?.taskProviderType);
+          }
 
           try {
             const { tasks } = await this.externalTasksService.listTasks(
@@ -465,13 +573,23 @@ export class TaskAiService {
         inputSchema: z.object({
           title: z.string().min(1).max(200).describe('Task title'),
           description: z.string().optional().describe('Task description (markdown supported)'),
-          priority: z.enum(['NONE', 'LOW', 'MEDIUM', 'HIGH', 'URGENT']).optional().describe('Task priority'),
+          priority: z
+            .enum(['NONE', 'LOW', 'MEDIUM', 'HIGH', 'URGENT'])
+            .optional()
+            .describe('Task priority'),
           assigneeEmail: z.string().email().optional().describe('Email of user to assign'),
-          dueDate: z.string().optional().describe('Due date in ISO format (YYYY-MM-DD or full ISO)'),
+          dueDate: z
+            .string()
+            .optional()
+            .describe('Due date in ISO format (YYYY-MM-DD or full ISO)'),
           projectId: z.string().optional().describe('Project/team ID'),
         }),
         execute: async (args: unknown) => {
-          return this.executePrepareCreateTask(userContext, args as Record<string, unknown>);
+          return this.executePrepareCreateTask(
+            userContext,
+            args as Record<string, unknown>,
+            sessionContext?.taskProviderType,
+          );
         },
       },
 
@@ -495,7 +613,11 @@ export class TaskAiService {
             .describe('Array of tasks to create'),
         }),
         execute: async (args: unknown) => {
-          return this.executePrepareBulkCreateTasks(userContext, args as Record<string, unknown>);
+          return this.executePrepareBulkCreateTasks(
+            userContext,
+            args as Record<string, unknown>,
+            sessionContext?.taskProviderType,
+          );
         },
       },
 
@@ -506,12 +628,22 @@ export class TaskAiService {
           taskIdentifier: z.string().describe('Task ID or external key (e.g. ENG-123)'),
           title: z.string().optional().describe('New title'),
           description: z.string().optional().describe('New description'),
-          priority: z.enum(['NONE', 'LOW', 'MEDIUM', 'HIGH', 'URGENT']).optional().describe('New priority'),
-          status: z.enum(['BACKLOG', 'TODO', 'IN_PROGRESS', 'IN_REVIEW', 'DONE', 'CANCELLED']).optional().describe('New status'),
+          priority: z
+            .enum(['NONE', 'LOW', 'MEDIUM', 'HIGH', 'URGENT'])
+            .optional()
+            .describe('New priority'),
+          status: z
+            .enum(['BACKLOG', 'TODO', 'IN_PROGRESS', 'IN_REVIEW', 'DONE', 'CANCELLED'])
+            .optional()
+            .describe('New status'),
           dueDate: z.string().optional().describe('New due date (ISO)'),
         }),
         execute: async (args: unknown) => {
-          return this.executePrepareUpdateTask(userContext, args as Record<string, unknown>);
+          return this.executePrepareUpdateTask(
+            userContext,
+            args as Record<string, unknown>,
+            sessionContext?.taskProviderType,
+          );
         },
       },
 
@@ -523,16 +655,24 @@ export class TaskAiService {
           assigneeEmail: z.string().email().describe('Email of user to assign'),
         }),
         execute: async (args: unknown) => {
-          return this.executePrepareAssignTask(userContext, args as Record<string, unknown>);
+          return this.executePrepareAssignTask(
+            userContext,
+            args as Record<string, unknown>,
+            sessionContext?.taskProviderType,
+          );
         },
       },
 
       confirmAction: {
-        description: 'Confirm or cancel a pending task action. Only the UI calls this — never invoke it yourself.',
+        description:
+          'Confirm or cancel a pending task action. Only the UI calls this — never invoke it yourself.',
         inputSchema: z.object({
           pendingId: z.string().describe('Pending action ID'),
           confirmed: z.boolean().describe('Whether user confirmed'),
-          modifications: z.record(z.string(), z.unknown()).optional().describe('User modifications'),
+          modifications: z
+            .record(z.string(), z.unknown())
+            .optional()
+            .describe('User modifications'),
         }),
         execute: async (args: unknown) => {
           return this.executeConfirmAction(userContext, args as Record<string, unknown>);
@@ -553,9 +693,10 @@ export class TaskAiService {
   private async executePrepareCreateTask(
     userContext: UserContext,
     args: Record<string, unknown>,
+    preferredTaskProvider?: TaskProviderPreference,
   ): Promise<Record<string, unknown>> {
     const { provider } = await this.getActiveTaskProvider(userContext.organizationId);
-    if (!provider) return this.createNotConnectedResponse('task_preview');
+    if (!provider) return this.createNotConnectedResponse('task_preview', preferredTaskProvider);
 
     const title = String(args.title ?? '').trim();
     if (!title) return { type: 'task_preview', error: 'Task title is required' };
@@ -626,9 +767,12 @@ export class TaskAiService {
   private async executePrepareBulkCreateTasks(
     userContext: UserContext,
     args: Record<string, unknown>,
+    preferredTaskProvider?: TaskProviderPreference,
   ): Promise<Record<string, unknown>> {
     const { provider } = await this.getActiveTaskProvider(userContext.organizationId);
-    if (!provider) return this.createNotConnectedResponse('bulk_task_preview');
+    if (!provider) {
+      return this.createNotConnectedResponse('bulk_task_preview', preferredTaskProvider);
+    }
 
     const rawTasks = args.tasks as Array<Record<string, unknown>>;
     if (!Array.isArray(rawTasks) || rawTasks.length === 0) {
@@ -713,9 +857,10 @@ export class TaskAiService {
   private async executePrepareUpdateTask(
     userContext: UserContext,
     args: Record<string, unknown>,
+    preferredTaskProvider?: TaskProviderPreference,
   ): Promise<Record<string, unknown>> {
     const { provider } = await this.getActiveTaskProvider(userContext.organizationId);
-    if (!provider) return this.createNotConnectedResponse('task_preview');
+    if (!provider) return this.createNotConnectedResponse('task_preview', preferredTaskProvider);
 
     const taskIdentifier = String(args.taskIdentifier ?? '').trim();
     if (!taskIdentifier) return { type: 'task_preview', error: 'Task identifier is required' };
@@ -785,9 +930,10 @@ export class TaskAiService {
   private async executePrepareAssignTask(
     userContext: UserContext,
     args: Record<string, unknown>,
+    preferredTaskProvider?: TaskProviderPreference,
   ): Promise<Record<string, unknown>> {
     const { provider } = await this.getActiveTaskProvider(userContext.organizationId);
-    if (!provider) return this.createNotConnectedResponse('task_preview');
+    if (!provider) return this.createNotConnectedResponse('task_preview', preferredTaskProvider);
 
     const taskIdentifier = String(args.taskIdentifier ?? '').trim();
     const assigneeEmail = String(args.assigneeEmail ?? '').trim();
@@ -941,7 +1087,10 @@ export class TaskAiService {
       return { type: 'task_cancelled', message: 'This action has expired. Please try again.' };
     }
 
-    if (pending.userId !== userContext.userId || pending.organizationId !== userContext.organizationId) {
+    if (
+      pending.userId !== userContext.userId ||
+      pending.organizationId !== userContext.organizationId
+    ) {
       return { type: 'task_cancelled', message: 'Unauthorized' };
     }
 
@@ -1048,7 +1197,9 @@ export class TaskAiService {
     const p = pending.payload;
     const title = (modifications.title as string) ?? p.title;
     const description = (modifications.description as string) ?? p.description;
-    const priority = ((modifications.priority as string) ?? p.priority) as NormalizedTaskPriority | undefined;
+    const priority = ((modifications.priority as string) ?? p.priority) as
+      | NormalizedTaskPriority
+      | undefined;
     let assigneeExternalId = (modifications.assigneeExternalId as string) ?? p.assigneeExternalId;
     const assigneeEmail = (modifications.assigneeEmail as string) ?? p.assigneeEmail;
     if (assigneeEmail && !assigneeExternalId) {
@@ -1111,8 +1262,11 @@ export class TaskAiService {
       return {
         title: (m?.title as string) ?? t.title,
         description: ((m?.description as string) ?? t.description) || undefined,
-        priority: (((m?.priority as string) ?? t.priority) || undefined) as NormalizedTaskPriority | undefined,
-        assigneeExternalId: ((m?.assigneeExternalId as string) ?? t.assigneeExternalId) || undefined,
+        priority: (((m?.priority as string) ?? t.priority) || undefined) as
+          | NormalizedTaskPriority
+          | undefined,
+        assigneeExternalId:
+          ((m?.assigneeExternalId as string) ?? t.assigneeExternalId) || undefined,
         dueDate: dueDate ? new Date(dueDate) : undefined,
         projectId: ((m?.projectId as string) ?? t.projectId) || undefined,
       };
@@ -1211,7 +1365,9 @@ export class TaskAiService {
       if (response && typeof response === 'object') {
         const body = response as Record<string, unknown>;
         const nestedError =
-          body.error && typeof body.error === 'object' ? (body.error as Record<string, unknown>) : null;
+          body.error && typeof body.error === 'object'
+            ? (body.error as Record<string, unknown>)
+            : null;
         const message =
           (typeof body.message === 'string' ? body.message : undefined) ??
           (typeof nestedError?.message === 'string' ? nestedError.message : undefined) ??
@@ -1281,10 +1437,15 @@ export class TaskAiService {
   }
 
   private isReversibleTrustAction(pending: PendingTaskAction): boolean {
-    return pending.action === 'create' || pending.action === 'update' || pending.action === 'assign';
+    return (
+      pending.action === 'create' || pending.action === 'update' || pending.action === 'assign'
+    );
   }
 
-  private authorizePendingTaskAction(userContext: UserContext): { allowed: boolean; reason?: string } {
+  private authorizePendingTaskAction(userContext: UserContext): {
+    allowed: boolean;
+    reason?: string;
+  } {
     const permissions = userContext.permissions ?? [];
     if (permissions.length === 0) {
       return { allowed: true };
@@ -1483,11 +1644,15 @@ export class TaskAiService {
           ['title', 'description', 'priority', 'status', 'dueDate'],
         );
       case 'assign':
-        return this.countTaskFieldDiffs(modifications, {
-          assigneeEmail: pending.payload.newAssigneeEmail,
-          assigneeExternalId: pending.payload.newAssigneeExternalId,
-          assigneeName: pending.payload.newAssigneeName,
-        }, ['assigneeEmail', 'assigneeExternalId', 'assigneeName']);
+        return this.countTaskFieldDiffs(
+          modifications,
+          {
+            assigneeEmail: pending.payload.newAssigneeEmail,
+            assigneeExternalId: pending.payload.newAssigneeExternalId,
+            assigneeName: pending.payload.newAssigneeName,
+          },
+          ['assigneeEmail', 'assigneeExternalId', 'assigneeName'],
+        );
     }
   }
 
@@ -1563,9 +1728,7 @@ export class TaskAiService {
         content: taskConversations.content,
       })
       .from(taskConversations)
-      .where(
-        and(eq(taskConversations.taskId, taskId), eq(taskConversations.userId, userId)),
-      )
+      .where(and(eq(taskConversations.taskId, taskId), eq(taskConversations.userId, userId)))
       .orderBy(asc(taskConversations.createdAt))
       .limit(MAX_HISTORY);
 
@@ -1583,9 +1746,7 @@ export class TaskAiService {
         createdAt: taskConversations.createdAt,
       })
       .from(taskConversations)
-      .where(
-        and(eq(taskConversations.taskId, taskId), eq(taskConversations.userId, userId)),
-      )
+      .where(and(eq(taskConversations.taskId, taskId), eq(taskConversations.userId, userId)))
       .orderBy(asc(taskConversations.createdAt))
       .limit(100);
 
@@ -1624,7 +1785,7 @@ export class TaskAiService {
           {
             role: 'system',
             content: [
-              'You are Collabute\'s enterprise task copilot. Given a task from a project management tool,',
+              "You are Collabute's enterprise task copilot. Given a task from a project management tool,",
               'produce a short insight (1-2 sentences) summarising its current state.',
               'Note staleness, blockers, missing info, or obvious next steps.',
               'Also suggest 2-4 quick actions the user might want to take.',
@@ -1679,8 +1840,7 @@ export class TaskAiService {
     const contextBlock = this.buildContextBlock(ctx);
 
     const conversationId =
-      request.conversationId ??
-      `task_conv_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`;
+      request.conversationId ?? `task_conv_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`;
 
     // Emit conversation id up-front so streaming clients can store it before
     // any other event arrives. Existing `done.content` carry of the same id is
@@ -1695,7 +1855,11 @@ export class TaskAiService {
     const tools = this.buildTools(userContext, {
       taskId: request.taskId,
       posthogProjectId: request.providerContext?.posthog?.projectId,
+      taskProviderType: request.providerType,
     });
+    const providerMentionGuidance = this.buildProviderMentionGuidance(
+      request.providerContext?.mentionedIntegrations,
+    );
 
     const systemPrompt = [
       `You are Collabute, an enterprise task copilot.`,
@@ -1720,6 +1884,7 @@ export class TaskAiService {
       '- If PostHog returns a tool_error, say the specific query/tool failed and try one simpler PostHog tool if available; do not say PostHog is disconnected unless the tool returned a connect prompt.',
       '- For source/referrer traffic comparisons, prefer posthogRunQuery over posthogAskAnalytics so the answer comes from exact query results.',
       '- Include this task key or title in PostHog analytics/error queries when it helps correlate evidence.',
+      providerMentionGuidance,
       '',
       `---\nTask Context:\n${contextBlock}\n---`,
     ].join('\n');
@@ -1804,7 +1969,13 @@ export class TaskAiService {
   }
 
   private buildTaskListContextBlock(
-    tasks: Array<{ externalKey: string; title: string; status: string; priority: string; assigneeName: string | null }>,
+    tasks: Array<{
+      externalKey: string;
+      title: string;
+      status: string;
+      priority: string;
+      assigneeName: string | null;
+    }>,
     request: TaskListChatRequest,
   ): string {
     const lines: string[] = [];
@@ -1875,8 +2046,7 @@ export class TaskAiService {
     const contextBlock = this.buildTaskListContextBlock(activeTasks, request);
 
     const conversationId =
-      request.conversationId ??
-      `tl_conv_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`;
+      request.conversationId ?? `tl_conv_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`;
 
     // Emit conversation id up-front (mirrors the meeting-service contract).
     yield { type: 'conversation_id', conversationId };
@@ -1901,7 +2071,11 @@ export class TaskAiService {
 
     const tools = this.buildTools(userContext, {
       posthogProjectId: request.providerContext?.posthog?.projectId,
+      taskProviderType: request.providerType,
     });
+    const providerMentionGuidance = this.buildProviderMentionGuidance(
+      request.providerContext?.mentionedIntegrations,
+    );
 
     const systemPrompt = [
       'You are Collabute, an enterprise task-management copilot.',
@@ -1931,9 +2105,12 @@ export class TaskAiService {
       '- If PostHog returns a tool_error, say the specific query/tool failed and try one simpler PostHog tool if available; do not say PostHog is disconnected unless the tool returned a connect prompt.',
       '- For source/referrer traffic comparisons, prefer posthogRunQuery over posthogAskAnalytics so the answer comes from exact query results.',
       '- Include task titles, keys, or queue context in PostHog analytics/error queries when it helps correlate evidence.',
+      providerMentionGuidance,
       '',
       `---\n${contextBlock}\n---`,
-    ].filter(Boolean).join('\n');
+    ]
+      .filter(Boolean)
+      .join('\n');
 
     const messages: Array<{ role: 'system' | 'user' | 'assistant'; content: string }> = [
       ...priorHistory.map((m) => ({
@@ -1963,9 +2140,7 @@ export class TaskAiService {
                 content: text,
               });
             } catch (saveError) {
-              logger.error(
-                `Failed to persist task-list assistant message: ${String(saveError)}`,
-              );
+              logger.error(`Failed to persist task-list assistant message: ${String(saveError)}`);
             }
           }
         },

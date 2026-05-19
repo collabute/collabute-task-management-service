@@ -130,12 +130,7 @@ describe('TaskAiService trust autonomy helpers', () => {
     };
 
     await expect(
-      harness.maybeAutoExecutePreparedTaskAction(
-        userContext,
-        'pending-1',
-        pendingCreate,
-        preview,
-      ),
+      harness.maybeAutoExecutePreparedTaskAction(userContext, 'pending-1', pendingCreate, preview),
     ).resolves.toMatchObject({
       ...preview,
       requiresConfirmation: true,
@@ -149,12 +144,10 @@ describe('TaskAiService trust autonomy helpers', () => {
     const harness = createHarness(highTrustDecision);
 
     await expect(
-      harness.maybeAutoExecutePreparedTaskAction(
-        userContext,
-        'pending-1',
-        pendingCreate,
-        { type: 'task_preview', pendingId: 'pending-1' },
-      ),
+      harness.maybeAutoExecutePreparedTaskAction(userContext, 'pending-1', pendingCreate, {
+        type: 'task_preview',
+        pendingId: 'pending-1',
+      }),
     ).resolves.toMatchObject({
       type: 'task_executed',
       action: 'create',
@@ -202,7 +195,10 @@ describe('TaskAiService trust autonomy helpers', () => {
     });
   });
 
-  function createConfirmHarness(pending: PendingTaskAction, options?: { count?: number; ttl?: number }) {
+  function createConfirmHarness(
+    pending: PendingTaskAction,
+    options?: { count?: number; ttl?: number },
+  ) {
     const harness = Object.create(TaskAiService.prototype) as any;
     harness.logger = {
       log: jest.fn(),
