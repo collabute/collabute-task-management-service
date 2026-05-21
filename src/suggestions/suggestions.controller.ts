@@ -384,6 +384,7 @@ export class SuggestionsController {
       const notification = await this.inboxClient.createAndEmitNotification({
         userId,
         organizationId,
+        category: 'TICKET_UPDATE',
         type: 'SUGGESTION_CREATED',
         title: content.title,
         description: content.description,

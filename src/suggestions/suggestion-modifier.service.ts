@@ -217,10 +217,8 @@ export class SuggestionModifierService {
 
     return this.aiService.generateStructuredOutput({
       model: DEFAULT_MODEL,
-      messages: [
-        { role: 'system', content: this.buildSystemPrompt() },
-        { role: 'user', content: this.buildUserPrompt(suggestion, prompt) },
-      ],
+      system: this.buildSystemPrompt(),
+      messages: [{ role: 'user', content: this.buildUserPrompt(suggestion, prompt) }],
       temperature: 0.2,
       schema: SuggestionModificationPlanSchema,
       analytics,

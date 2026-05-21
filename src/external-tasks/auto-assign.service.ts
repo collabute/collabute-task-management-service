@@ -5,6 +5,7 @@ import { VercelAiService, type LlmAnalyticsContext } from '../ai/vercel-ai.servi
 import { PosthogAnalyticsService } from '../ai/posthog-analytics.service';
 
 const DEFAULT_MODEL = 'openai/gpt-5.4-mini';
+const AUTO_ASSIGN_AI_TIMEOUT_MS = 12_000;
 
 const AssigneeSuggestionSchema = z.object({
   memberExternalId: z.string().describe('The exact external ID of the team member from the list'),
@@ -94,12 +95,13 @@ export class AutoAssignService {
 
       const { output } = await generateText({
         model: this.ai.getLanguageModel(DEFAULT_MODEL, analytics),
-        messages: [
-          { role: 'system', content: systemPrompt },
-          { role: 'user', content: userPrompt },
-        ],
+        system: systemPrompt,
+        messages: [{ role: 'user', content: userPrompt }],
         output: Output.array({ element: AssigneeSuggestionSchema }),
+        maxOutputTokens: 700,
+        maxRetries: 0,
         temperature: 0.3,
+        timeout: AUTO_ASSIGN_AI_TIMEOUT_MS,
       });
 
       if (!output) {
@@ -125,7 +127,7 @@ export class AutoAssignService {
         this.logger.warn(`Auto-assign schema mismatch — raw text: ${error.text?.slice(0, 200)}`);
       } else {
         const message = error instanceof Error ? error.message : 'Unknown error';
-        this.logger.error(`Auto-assign AI call failed: ${message}`);
+        this.logger.warn(`Auto-assign AI call failed; using workload fallback: ${message}`);
       }
 
       if (trace) {

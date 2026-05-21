@@ -12,6 +12,7 @@ import {
 } from '../database/schema';
 import { ExternalTasksService } from '../external-tasks';
 import { InngestService } from '../inngest';
+import { InboxClient } from '../common';
 import {
   mapStatusFromLinear,
   mapPriorityFromLinear,
@@ -34,6 +35,7 @@ export class WebhookService {
     private readonly externalTasksService: ExternalTasksService,
     private readonly inngestService: InngestService,
     private readonly configService: ConfigService,
+    private readonly inboxClient: InboxClient,
   ) {}
 
   /**
@@ -165,6 +167,14 @@ export class WebhookService {
     });
 
     this.logger.log(`Cached new Linear issue: ${issueData.identifier}`);
+    void this.createTicketUpdateNotification(connection, {
+      action: 'created',
+      providerName: 'Linear',
+      externalId: issueData.id as string,
+      externalKey: issueData.identifier as string,
+      title: issueData.title as string,
+      actionUrl: issueData.url as string | undefined,
+    });
   }
 
   private async handleIssueUpdated(
@@ -181,6 +191,14 @@ export class WebhookService {
 
     await this.updateCachedTask(existing.id, issueData);
     this.logger.log(`Updated cached Linear issue: ${issueData.identifier}`);
+    void this.createTicketUpdateNotification(connection, {
+      action: 'updated',
+      providerName: 'Linear',
+      externalId: existing.id,
+      externalKey: (issueData.identifier as string) ?? existing.externalKey,
+      title: (issueData.title as string) ?? existing.title,
+      actionUrl: (issueData.url as string | undefined) ?? existing.externalUrl ?? undefined,
+    });
   }
 
   private async handleIssueDeleted(
@@ -543,6 +561,14 @@ export class WebhookService {
     });
 
     this.logger.log(`Cached new Jira issue: ${issue.key}`);
+    void this.createTicketUpdateNotification(connection, {
+      action: 'created',
+      providerName: 'Jira',
+      externalId: issue.id,
+      externalKey: issue.key,
+      title: fields.summary as string,
+      actionUrl: await this.buildJiraIssueUrl(connection.organizationId, issue.key),
+    });
   }
 
   private async handleJiraIssueUpdated(
@@ -558,6 +584,49 @@ export class WebhookService {
 
     await this.updateCachedJiraTask(existing.id, issue, existing.syncVersion);
     this.logger.log(`Updated cached Jira issue: ${issue.key}`);
+    void this.createTicketUpdateNotification(connection, {
+      action: 'updated',
+      providerName: 'Jira',
+      externalId: existing.id,
+      externalKey: issue.key,
+      title: (issue.fields.summary as string) ?? existing.title,
+      actionUrl: existing.externalUrl ?? (await this.buildJiraIssueUrl(connection.organizationId, issue.key)),
+    });
+  }
+
+  private async createTicketUpdateNotification(
+    connection: ConnectionRecord,
+    input: {
+      action: 'created' | 'updated';
+      providerName: string;
+      externalId: string;
+      externalKey: string;
+      title: string;
+      actionUrl?: string;
+    },
+  ): Promise<void> {
+    if (!connection.installerUserId || !this.inboxClient.isAvailable()) return;
+
+    try {
+      await this.inboxClient.createAndEmitNotification({
+        userId: connection.installerUserId,
+        organizationId: connection.organizationId,
+        category: 'TICKET_UPDATE',
+        type: input.action === 'created' ? 'TASK_CREATED' : 'TASK_UPDATED',
+        title: `${input.externalKey} ${input.action}`,
+        description: `${input.providerName}: ${input.title}`,
+        sourceType: 'EXTERNAL_TASK',
+        sourceId: input.externalId,
+        actionUrl: input.actionUrl,
+        metadata: {
+          providerName: input.providerName,
+          externalKey: input.externalKey,
+          action: input.action,
+        },
+      });
+    } catch (error) {
+      this.logger.warn('Failed to create ticket update inbox notification', error);
+    }
   }
 
   private async handleJiraIssueDeleted(

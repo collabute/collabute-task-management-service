@@ -1781,20 +1781,17 @@ export class TaskAiService {
       const result = await this.aiService.generateStructuredOutput({
         model: DEFAULT_MODEL,
         schema: InsightOutputSchema,
+        system: [
+          "You are Collabute's enterprise task copilot. Given a task from a project management tool,",
+          'produce a short insight (1-2 sentences) summarising its current state.',
+          'Note staleness, blockers, missing info, or obvious next steps.',
+          'Also suggest 2-4 quick actions the user might want to take.',
+          'Keep suggestion labels very short (2-4 words) and prompts actionable.',
+          'Write in a polished, business-ready tone.',
+          'Lead with the takeaway, not your reasoning process.',
+          'Do not mention confidence scores, internal analysis, or model behavior in the insight text.',
+        ].join(' '),
         messages: [
-          {
-            role: 'system',
-            content: [
-              "You are Collabute's enterprise task copilot. Given a task from a project management tool,",
-              'produce a short insight (1-2 sentences) summarising its current state.',
-              'Note staleness, blockers, missing info, or obvious next steps.',
-              'Also suggest 2-4 quick actions the user might want to take.',
-              'Keep suggestion labels very short (2-4 words) and prompts actionable.',
-              'Write in a polished, business-ready tone.',
-              'Lead with the takeaway, not your reasoning process.',
-              'Do not mention confidence scores, internal analysis, or model behavior in the insight text.',
-            ].join(' '),
-          },
           {
             role: 'user',
             content: `Current time: ${new Date().toISOString()}\n\n${contextBlock}`,
