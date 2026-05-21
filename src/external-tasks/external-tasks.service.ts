@@ -47,6 +47,7 @@ import { JiraTokenService } from '../common';
 @Injectable()
 export class ExternalTasksService {
   private readonly logger = new Logger(ExternalTasksService.name);
+  private static readonly DB_READ_RETRY_DELAY_MS = 150;
 
   constructor(
     private readonly drizzle: DrizzleService,
@@ -57,6 +58,72 @@ export class ExternalTasksService {
     private readonly gatewayMemory: GatewayMemoryClient,
     private readonly autoAssignService: AutoAssignService,
   ) {}
+
+  private async runDbReadWithTransientRetry<T>(
+    operationName: string,
+    operation: () => Promise<T>,
+  ): Promise<T> {
+    try {
+      return await operation();
+    } catch (error) {
+      if (!this.isTransientDbConnectionError(error)) {
+        throw error;
+      }
+
+      this.logger.warn(
+        `Transient database connection failure during ${operationName}; retrying once: ${this.getErrorMessage(error)}`,
+      );
+      await this.delay(ExternalTasksService.DB_READ_RETRY_DELAY_MS);
+      return operation();
+    }
+  }
+
+  private isTransientDbConnectionError(error: unknown): boolean {
+    const visited = new Set<unknown>();
+    let current: unknown = error;
+
+    while (current && typeof current === 'object' && !visited.has(current)) {
+      visited.add(current);
+      const candidate = current as {
+        code?: unknown;
+        errno?: unknown;
+        message?: unknown;
+        cause?: unknown;
+      };
+      const code = typeof candidate.code === 'string' ? candidate.code : undefined;
+      const errno = typeof candidate.errno === 'string' ? candidate.errno : undefined;
+      const message = typeof candidate.message === 'string' ? candidate.message : '';
+
+      if (
+        code === 'ECONNRESET' ||
+        code === 'ETIMEDOUT' ||
+        code === '57P01' ||
+        code === '57P02' ||
+        code === '57P03' ||
+        code === '08003' ||
+        code === '08006' ||
+        errno === 'ECONNRESET' ||
+        errno === 'ETIMEDOUT' ||
+        /connection terminated unexpectedly/i.test(message) ||
+        /terminating connection/i.test(message) ||
+        /connection reset/i.test(message)
+      ) {
+        return true;
+      }
+
+      current = candidate.cause;
+    }
+
+    return false;
+  }
+
+  private getErrorMessage(error: unknown): string {
+    return error instanceof Error ? `${error.name}: ${error.message}` : String(error);
+  }
+
+  private async delay(ms: number): Promise<void> {
+    await new Promise((resolve) => setTimeout(resolve, ms));
+  }
 
   /** Decrypt token, validate expiry, and create an initialized provider */
   private async getProviderForConnection(
@@ -234,16 +301,18 @@ export class ExternalTasksService {
     organizationId: string,
     providerType: TaskProviderType,
   ): Promise<TaskProviderConnection | null> {
-    const [connection] = await this.drizzle.db
-      .select()
-      .from(taskProviderConnections)
-      .where(
-        and(
-          eq(taskProviderConnections.organizationId, organizationId),
-          eq(taskProviderConnections.providerType, providerType),
-        ),
-      )
-      .limit(1);
+    const [connection] = await this.runDbReadWithTransientRetry('get provider connection', () =>
+      this.drizzle.db
+        .select()
+        .from(taskProviderConnections)
+        .where(
+          and(
+            eq(taskProviderConnections.organizationId, organizationId),
+            eq(taskProviderConnections.providerType, providerType),
+          ),
+        )
+        .limit(1),
+    );
 
     return connection ?? null;
   }
@@ -283,22 +352,24 @@ export class ExternalTasksService {
 
     try {
       const whereClause = and(...conditions);
-      const { tasks, countResult } = await this.drizzle.db.transaction(async (tx) => {
-        const tasks = await tx
-          .select()
-          .from(externalTasks)
-          .where(whereClause)
-          .orderBy(sql`${externalTasks.externalUpdatedAt} DESC NULLS LAST`)
-          .limit(options?.limit ?? 50)
-          .offset(options?.offset ?? 0);
+      const { tasks, countResult } = await this.runDbReadWithTransientRetry('list external tasks', () =>
+        this.drizzle.db.transaction(async (tx) => {
+          const tasks = await tx
+            .select()
+            .from(externalTasks)
+            .where(whereClause)
+            .orderBy(sql`${externalTasks.externalUpdatedAt} DESC NULLS LAST`)
+            .limit(options?.limit ?? 50)
+            .offset(options?.offset ?? 0);
 
-        const [countResult] = await tx
-          .select({ count: sql<number>`count(*)::int` })
-          .from(externalTasks)
-          .where(whereClause);
+          const [countResult] = await tx
+            .select({ count: sql<number>`count(*)::int` })
+            .from(externalTasks)
+            .where(whereClause);
 
-        return { tasks, countResult };
-      });
+          return { tasks, countResult };
+        }),
+      );
 
       return { tasks, total: countResult?.count ?? 0 };
     } catch (error) {

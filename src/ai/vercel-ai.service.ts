@@ -8,6 +8,7 @@ import type { ZodSchema } from 'zod';
 export interface ChatCompletionRequest {
   model: string;
   messages: Array<{ role: 'system' | 'user' | 'assistant'; content: string }>;
+  system?: string;
   temperature?: number;
   maxOutputTokens?: number;
   analytics?: LlmAnalyticsContext;
@@ -153,6 +154,7 @@ export class VercelAiService implements OnModuleDestroy {
 
     const { text } = await generateText({
       model,
+      system: request.system,
       messages: request.messages,
       temperature: request.temperature ?? 0.7,
     });
@@ -264,6 +266,7 @@ export class VercelAiService implements OnModuleDestroy {
 
     const { output } = await generateText({
       model,
+      system: request.system,
       messages: request.messages,
       output: Output.object({ schema: request.schema }),
       temperature: request.temperature ?? 0.3,

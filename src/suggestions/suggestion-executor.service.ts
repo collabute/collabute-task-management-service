@@ -356,6 +356,7 @@ export class SuggestionExecutorService {
       await this.inboxClient.createAndEmitNotification({
         userId,
         organizationId,
+        category: 'TICKET_UPDATE',
         type: 'TASK_APPROVED',
         title: content.title,
         description: content.description,

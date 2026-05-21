@@ -35,13 +35,24 @@ const DEFAULT_MODEL = 'openai/gpt-5.4-mini';
 const EnhancedAISuggestionSchema = z.object({
   type: z.enum(['CREATE_TASK', 'UPDATE_TASK', 'LINK_TASKS']),
   title: z.string(),
-  description: z.string().optional(),
-  suggestedTitle: z.string().optional(),
-  suggestedDescription: z.string().optional(),
-  suggestedPriority: z.enum(['NONE', 'LOW', 'MEDIUM', 'HIGH', 'URGENT']).optional(),
-  suggestedDueDate: z.string().optional(),
+  description: z.string(),
+  sourceContext: z.string(),
+  suggestedTitle: z.string().nullable(),
+  suggestedDescription: z.string().nullable(),
+  suggestedPriority: z.enum(['NONE', 'LOW', 'MEDIUM', 'HIGH', 'URGENT']).nullable(),
+  suggestedDueDate: z.string().nullable(),
+  targetExternalTaskId: z.string().nullable(),
+  proposedChanges: z
+    .array(
+      z.object({
+        field: z.string(),
+        oldValue: z.string().nullable(),
+        newValue: z.string().nullable(),
+      }),
+    )
+    .nullable(),
   confidence: z.number().min(0).max(1),
-  reasoning: z.string().optional(),
+  reasoning: z.string().nullable(),
   confidenceFactors: z
     .object({
       explicitAssignment: z.number().min(0).max(1),
@@ -50,30 +61,33 @@ const EnhancedAISuggestionSchema = z.object({
       actionLanguageStrength: z.number().min(0).max(1),
       specificity: z.number().min(0).max(1),
     })
-    .optional(),
-  suggestedAssigneeName: z.string().optional(),
-  rawDueDateExpression: z.string().optional(),
+    .nullable(),
+  suggestedAssigneeName: z.string().nullable(),
+  rawDueDateExpression: z.string().nullable(),
   duplicateIndicator: z
     .object({
-      type: z.enum(['exact', 'similar', 'related']),
-      existingTaskId: z.string(),
-      similarity: z.number().min(0).max(1),
-      recommendation: z.enum(['skip', 'update', 'link']),
+      likelyDuplicate: z.boolean(),
+      matchingIssueKey: z.string().nullable(),
+      matchingIssueId: z.string().nullable(),
+      similarityScore: z.number().min(0).max(1),
+      recommendation: z.enum(['create', 'update', 'skip']),
     })
-    .optional(),
-  relatedIssueKeys: z.array(z.string()).optional(),
+    .nullable(),
+  relatedIssueKeys: z.array(z.string()).nullable(),
   inferredLabels: z
     .array(
       z.object({
-        name: z.string(),
+        type: z.enum(['task_type', 'component', 'area', 'custom']),
+        value: z.string(),
         confidence: z.number().min(0).max(1),
-        source: z.enum(['transcript', 'context', 'pattern']),
       }),
     )
-    .optional(),
-  speakerAttribution: z.string().optional(),
-  timestampContext: z.number().optional(),
+    .nullable(),
+  speakerAttribution: z.string().nullable(),
+  timestampContext: z.number().nullable(),
 });
+
+type StructuredAISuggestion = z.infer<typeof EnhancedAISuggestionSchema>;
 const SUGGESTION_EXPIRY_HOURS = 72;
 
 interface SuggestionGraphContext {
@@ -530,10 +544,8 @@ export class SuggestionGeneratorService {
 
     const { output } = await generateText({
       model: this.aiService.getLanguageModel(DEFAULT_MODEL, analytics),
-      messages: [
-        { role: 'system', content: systemPrompt },
-        { role: 'user', content: userPrompt },
-      ],
+      system: systemPrompt,
+      messages: [{ role: 'user', content: userPrompt }],
       output: Output.array({ element: EnhancedAISuggestionSchema }),
       temperature: 0.3,
     });
@@ -542,7 +554,9 @@ export class SuggestionGeneratorService {
       return [];
     }
 
-    const response = output as unknown as EnhancedAISuggestion[];
+    const response = (output as unknown as StructuredAISuggestion[]).map((suggestion) =>
+      this.normalizeStructuredSuggestion(suggestion),
+    );
 
     // Filter by calculated confidence (from factors or raw)
     return response.filter((s: EnhancedAISuggestion) => {
@@ -551,6 +565,45 @@ export class SuggestionGeneratorService {
         : s.confidence;
       return effectiveConfidence >= 0.5;
     });
+  }
+
+  private normalizeStructuredSuggestion(suggestion: StructuredAISuggestion): EnhancedAISuggestion {
+    const duplicateIndicator = suggestion.duplicateIndicator
+      ? {
+          likelyDuplicate: suggestion.duplicateIndicator.likelyDuplicate,
+          matchingIssueKey: suggestion.duplicateIndicator.matchingIssueKey ?? undefined,
+          matchingIssueId: suggestion.duplicateIndicator.matchingIssueId ?? undefined,
+          similarityScore: suggestion.duplicateIndicator.similarityScore,
+          recommendation: suggestion.duplicateIndicator.recommendation,
+        }
+      : undefined;
+
+    return {
+      type: suggestion.type,
+      title: suggestion.title,
+      description: suggestion.description,
+      confidence: suggestion.confidence,
+      sourceContext: suggestion.sourceContext,
+      suggestedTitle: suggestion.suggestedTitle ?? undefined,
+      suggestedDescription: suggestion.suggestedDescription ?? undefined,
+      suggestedPriority: suggestion.suggestedPriority ?? undefined,
+      suggestedDueDate: suggestion.suggestedDueDate ?? undefined,
+      targetExternalTaskId: suggestion.targetExternalTaskId ?? undefined,
+      proposedChanges:
+        suggestion.proposedChanges?.map((change) => ({
+          field: change.field,
+          oldValue: change.oldValue,
+          newValue: change.newValue,
+        })) ?? undefined,
+      confidenceFactors: suggestion.confidenceFactors ?? undefined,
+      suggestedAssigneeName: suggestion.suggestedAssigneeName ?? undefined,
+      rawDueDateExpression: suggestion.rawDueDateExpression ?? undefined,
+      duplicateIndicator,
+      relatedIssueKeys: suggestion.relatedIssueKeys ?? undefined,
+      inferredLabels: suggestion.inferredLabels ?? undefined,
+      speakerAttribution: suggestion.speakerAttribution ?? undefined,
+      timestampContext: suggestion.timestampContext ?? undefined,
+    };
   }
 
   /**
@@ -599,6 +652,7 @@ When extracting tasks, consider:
 
 ## Output Format
 Return a JSON array of suggestions. Each suggestion should have:
+Every object must include every field in the schema. For fields that do not apply, return null instead of omitting the field.
 
 ### Required Fields
 - type: "CREATE_TASK" | "UPDATE_TASK" | "CHANGE_STATUS" | "CHANGE_PRIORITY" | "UPDATE_DUE_DATE"
