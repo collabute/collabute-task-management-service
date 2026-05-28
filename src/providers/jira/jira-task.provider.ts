@@ -57,6 +57,11 @@ interface JiraIssue {
       name: string;
       subtask: boolean;
     };
+    project?: {
+      id: string;
+      key: string;
+      name: string;
+    };
   };
 }
 
@@ -209,6 +214,8 @@ export class JiraTaskProvider implements TaskProvider {
       assigneeAvatarUrl: fields.assignee?.avatarUrls?.['48x48'] ?? null,
       reporterExternalId: fields.reporter?.accountId ?? null,
       dueDate: fields.duedate ? new Date(fields.duedate) : null,
+      projectId: fields.project?.id,
+      projectName: fields.project?.name ?? fields.project?.key,
       providerMetadata: {
         statusId: fields.status.id,
         statusName: fields.status.name,
@@ -375,7 +382,7 @@ export class JiraTaskProvider implements TaskProvider {
     try {
       const issue = await this.request<JiraIssue>(
         'GET',
-        `/issue/${externalId}?fields=summary,description,status,priority,assignee,reporter,duedate,created,updated,issuetype`,
+        `/issue/${externalId}?fields=summary,description,status,priority,assignee,reporter,duedate,created,updated,issuetype,project`,
       );
       return this.toNormalizedTask(issue);
     } catch {
@@ -406,7 +413,7 @@ export class JiraTaskProvider implements TaskProvider {
         ...(options.cursor && { nextPageToken: options.cursor }),
         fields: [
           'summary', 'description', 'status', 'priority',
-          'assignee', 'reporter', 'duedate', 'created', 'updated', 'issuetype',
+          'assignee', 'reporter', 'duedate', 'created', 'updated', 'issuetype', 'project',
         ],
       },
     );
@@ -443,7 +450,7 @@ export class JiraTaskProvider implements TaskProvider {
         maxResults: options?.limit ?? 20,
         fields: [
           'summary', 'description', 'status', 'priority',
-          'assignee', 'reporter', 'duedate', 'created', 'updated', 'issuetype',
+          'assignee', 'reporter', 'duedate', 'created', 'updated', 'issuetype', 'project',
         ],
       },
     );
@@ -467,7 +474,7 @@ export class JiraTaskProvider implements TaskProvider {
         maxResults: 100,
         fields: [
           'summary', 'description', 'status', 'priority',
-          'assignee', 'reporter', 'duedate', 'created', 'updated', 'issuetype',
+          'assignee', 'reporter', 'duedate', 'created', 'updated', 'issuetype', 'project',
         ],
       },
     );

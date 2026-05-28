@@ -13,6 +13,8 @@ import {
 import { ExternalTasksService } from '../external-tasks';
 import { InngestService } from '../inngest';
 import { InboxClient } from '../common';
+import { ContextPublisherService } from '../context-graph/context-publisher.service';
+import { shouldPublishBlockerTransition } from '../external-tasks/blocker-signal.util';
 import {
   mapStatusFromLinear,
   mapPriorityFromLinear,
@@ -36,6 +38,7 @@ export class WebhookService {
     private readonly inngestService: InngestService,
     private readonly configService: ConfigService,
     private readonly inboxClient: InboxClient,
+    private readonly contextPublisher: ContextPublisherService,
   ) {}
 
   /**
@@ -147,7 +150,9 @@ export class WebhookService {
       return;
     }
 
-    await this.drizzle.db.insert(externalTasks).values({
+    const projectFields = this.extractLinearProjectFields(issueData);
+
+    const [created] = await this.drizzle.db.insert(externalTasks).values({
       providerType: 'LINEAR',
       connectionId: connection.id,
       externalId: issueData.id as string,
@@ -163,10 +168,24 @@ export class WebhookService {
       externalUpdatedAt: new Date(issueData.updatedAt as string),
       lastSyncedAt: new Date(),
       organizationId: connection.organizationId,
+      projectId: projectFields.projectId,
+      projectName: projectFields.projectName,
       providerMetadata: { stateId: issueData.stateId },
-    });
+    }).returning();
+
+    if (!created) {
+      this.logger.warn(`Insert returned no row for ${issueData.identifier}`);
+      return;
+    }
 
     this.logger.log(`Cached new Linear issue: ${issueData.identifier}`);
+    void this.publishTaskBlockerSignal(connection.organizationId, created.id, null, {
+      externalKey: created.externalKey,
+      title: created.title,
+      description: created.description,
+      status: created.status,
+      priority: created.priority,
+    });
     void this.createTicketUpdateNotification(connection, {
       action: 'created',
       providerName: 'Linear',
@@ -191,6 +210,18 @@ export class WebhookService {
 
     await this.updateCachedTask(existing.id, issueData);
     this.logger.log(`Updated cached Linear issue: ${issueData.identifier}`);
+    void this.publishTaskBlockerSignal(connection.organizationId, existing.id, {
+      externalKey: existing.externalKey,
+      title: existing.title,
+      description: existing.description,
+      status: existing.status,
+    }, {
+      externalKey: (issueData.identifier as string) ?? existing.externalKey,
+      title: (issueData.title as string) ?? existing.title,
+      description: (issueData.description as string | null | undefined) ?? existing.description,
+      status: this.mapLinearStatus(issueData),
+      priority: mapPriorityFromLinear((issueData.priority as number) ?? 0),
+    });
     void this.createTicketUpdateNotification(connection, {
       action: 'updated',
       providerName: 'Linear',
@@ -219,6 +250,39 @@ export class WebhookService {
       .where(eq(externalTasks.id, existing.id));
 
     this.logger.log(`Marked Linear issue as deleted: ${existing.externalKey}`);
+  }
+
+  private async publishTaskBlockerSignal(
+    organizationId: string,
+    taskId: string,
+    previous: {
+      externalKey: string;
+      title: string;
+      description: string | null;
+      status: string;
+    } | null,
+    task: {
+      externalKey: string;
+      title: string;
+      description: string | null;
+      status: string;
+      priority: string;
+    },
+  ): Promise<void> {
+    if (!shouldPublishBlockerTransition(previous, task)) return;
+
+    const severity = task.priority === 'URGENT' ? 'urgent' : task.priority === 'HIGH' ? 'high' : 'medium';
+    const evidenceSnippet = `${task.externalKey}: ${task.title}`.slice(0, 220);
+    await this.contextPublisher.publishBlockerSignal({
+      id: `task_blocker_${taskId}`,
+      organizationId,
+      title: `Blocked task: ${task.externalKey}`,
+      description: evidenceSnippet,
+      severity,
+      sourceType: 'task',
+      sourceId: taskId,
+      evidenceSnippet,
+    });
   }
 
   // ============ Comment Events ============
@@ -830,10 +894,23 @@ export class WebhookService {
     return timingSafeEqual(Buffer.from(signature), Buffer.from(expected));
   }
 
+  private extractLinearProjectFields(issueData: Record<string, unknown>): {
+    projectId: string | null;
+    projectName: string | null;
+  } {
+    const team = issueData.team as { id?: string; name?: string } | undefined;
+    const projectId =
+      team?.id ?? (typeof issueData.teamId === 'string' ? issueData.teamId : null);
+    const projectName = team?.name ?? null;
+    return { projectId, projectName };
+  }
+
   private async updateCachedTask(
     taskId: string,
     issueData: Record<string, unknown>,
   ): Promise<void> {
+    const projectFields = this.extractLinearProjectFields(issueData);
+
     await this.drizzle.db
       .update(externalTasks)
       .set({
@@ -843,6 +920,8 @@ export class WebhookService {
         priority: mapPriorityFromLinear((issueData.priority as number) ?? 0),
         assigneeExternalId: (issueData.assigneeId as string) ?? null,
         dueDate: issueData.dueDate ? new Date(issueData.dueDate as string) : null,
+        projectId: projectFields.projectId,
+        projectName: projectFields.projectName,
         externalUpdatedAt: new Date(issueData.updatedAt as string),
         lastSyncedAt: new Date(),
       })

@@ -34,6 +34,9 @@ export interface NormalizedTask {
 
   dueDate: Date | null;
 
+  projectId?: string;
+  projectName?: string;
+
   // Provider-specific metadata
   providerMetadata: Record<string, unknown>;
 

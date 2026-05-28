@@ -345,7 +345,10 @@ export class LinearApiService {
     return data.issueUpdate.issue;
   }
 
-  async getActiveSprint(organizationId: string): Promise<{
+  async getActiveSprint(
+    organizationId: string,
+    teamId?: string,
+  ): Promise<{
     id: string;
     name: string;
     startsAt: string;
@@ -354,14 +357,17 @@ export class LinearApiService {
     inProgressCount?: number;
   } | null> {
     try {
-      // Get default team's active cycle
-      const [workspace] = await this.drizzle.db
-        .select({ defaultTeamId: linearWorkspaces.defaultTeamId })
-        .from(linearWorkspaces)
-        .where(eq(linearWorkspaces.organizationId, organizationId))
-        .limit(1);
+      let resolvedTeamId = teamId;
+      if (!resolvedTeamId) {
+        const [workspace] = await this.drizzle.db
+          .select({ defaultTeamId: linearWorkspaces.defaultTeamId })
+          .from(linearWorkspaces)
+          .where(eq(linearWorkspaces.organizationId, organizationId))
+          .limit(1);
+        resolvedTeamId = workspace?.defaultTeamId ?? undefined;
+      }
 
-      if (!workspace?.defaultTeamId) return null;
+      if (!resolvedTeamId) return null;
 
       const data = await this.executeQuery<{
         team: {
@@ -385,7 +391,7 @@ export class LinearApiService {
             }
           }
         }`,
-        { teamId: workspace.defaultTeamId },
+        { teamId: resolvedTeamId },
       );
 
       const cycle = data.team.activeCycle;

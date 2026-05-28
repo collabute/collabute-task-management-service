@@ -18,6 +18,8 @@ import {
 import { TaskProviderFactoryService } from '../providers';
 import { TokenEncryptionService, LinearTokenService } from '../common';
 import { GatewayMemoryClient } from '../common/clients/gateway-memory.client';
+import { ContextPublisherService } from '../context-graph/context-publisher.service';
+import { shouldPublishBlockerTransition } from './blocker-signal.util';
 import { AutoAssignService, type AssigneeSuggestion } from './auto-assign.service';
 import type {
   NormalizedTask,
@@ -57,6 +59,7 @@ export class ExternalTasksService {
     private readonly jiraToken: JiraTokenService,
     private readonly gatewayMemory: GatewayMemoryClient,
     private readonly autoAssignService: AutoAssignService,
+    private readonly contextPublisher: ContextPublisherService,
   ) {}
 
   private async runDbReadWithTransientRetry<T>(
@@ -500,6 +503,8 @@ export class ExternalTasksService {
                 assigneeName: task.assigneeName,
                 assigneeAvatarUrl: task.assigneeAvatarUrl,
                 dueDate: task.dueDate,
+                projectId: task.projectId ?? null,
+                projectName: task.projectName ?? null,
                 externalUpdatedAt: task.externalUpdatedAt,
                 lastSyncedAt: new Date(),
                 syncVersion: existing.syncVersion + 1,
@@ -508,7 +513,7 @@ export class ExternalTasksService {
               .where(eq(externalTasks.id, existing.id));
             result.updated++;
           } else {
-            await this.drizzle.db.insert(externalTasks).values({
+            const [created] = await this.drizzle.db.insert(externalTasks).values({
               providerType,
               connectionId: connection.id,
               externalId: task.externalId,
@@ -522,12 +527,17 @@ export class ExternalTasksService {
               assigneeName: task.assigneeName,
               assigneeAvatarUrl: task.assigneeAvatarUrl,
               dueDate: task.dueDate,
+              projectId: task.projectId ?? null,
+              projectName: task.projectName ?? null,
               externalCreatedAt: task.externalCreatedAt,
               externalUpdatedAt: task.externalUpdatedAt,
               lastSyncedAt: new Date(),
               providerMetadata: task.providerMetadata,
               organizationId,
-            });
+            }).returning();
+            if (created) {
+              void this.publishTaskBlockerSignal(organizationId, created.id, null, task);
+            }
             result.created++;
           }
         } catch (error) {
@@ -550,6 +560,39 @@ export class ExternalTasksService {
     }
 
     return result;
+  }
+
+  private async publishTaskBlockerSignal(
+    organizationId: string,
+    taskId: string,
+    previous: {
+      externalKey: string;
+      title: string;
+      description?: string | null;
+      status: string;
+    } | null,
+    task: {
+      externalKey: string;
+      title: string;
+      description?: string | null;
+      status: string;
+      priority: string;
+    },
+  ): Promise<void> {
+    if (!shouldPublishBlockerTransition(previous, task)) return;
+
+    const severity = task.priority === 'URGENT' ? 'urgent' : task.priority === 'HIGH' ? 'high' : 'medium';
+    const evidenceSnippet = `${task.externalKey}: ${task.title}`.slice(0, 220);
+    await this.contextPublisher.publishBlockerSignal({
+      id: `task_blocker_${taskId}`,
+      organizationId,
+      title: `Blocked task: ${task.externalKey}`,
+      description: evidenceSnippet,
+      severity,
+      sourceType: 'task',
+      sourceId: taskId,
+      evidenceSnippet,
+    });
   }
 
   /**
@@ -637,6 +680,8 @@ export class ExternalTasksService {
         assigneeName: created.assigneeName,
         assigneeAvatarUrl: created.assigneeAvatarUrl,
         dueDate: created.dueDate,
+        projectId: created.projectId ?? null,
+        projectName: created.projectName ?? null,
         externalCreatedAt: created.externalCreatedAt,
         externalUpdatedAt: created.externalUpdatedAt,
         lastSyncedAt: new Date(),

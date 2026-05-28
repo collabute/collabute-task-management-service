@@ -34,6 +34,9 @@ export const externalTasks = pgTable(
 
     dueDate: timestamp('due_date', { withTimezone: true }),
 
+    projectId: text('project_id'),
+    projectName: text('project_name'),
+
     providerMetadata: jsonb('provider_metadata').$type<Record<string, unknown>>(),
 
     syncDirection: text('sync_direction')
@@ -72,6 +75,10 @@ export const externalTasks = pgTable(
       table.organizationId,
       table.status,
       table.externalUpdatedAt,
+    ),
+    orgProjectIdx: index('external_tasks_org_project_idx').on(
+      table.organizationId,
+      table.projectId,
     ),
   }),
 );

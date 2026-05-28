@@ -1,6 +1,7 @@
 import { Module } from '@nestjs/common';
 import { LinearApiService } from './linear-api.service';
 import { LinearInternalController } from './linear-internal.controller';
+import { ProjectsInternalController } from '../internal/projects-internal.controller';
 import { LinearSyncService } from './linear-sync.service';
 import { LinearUserMatcherService } from './linear-user-matcher.service';
 import { LinearController, TaskLinearController } from './linear.controller';
@@ -18,7 +19,7 @@ import { LinearController, TaskLinearController } from './linear.controller';
  * - Internal API for agent tools
  */
 @Module({
-  controllers: [LinearController, TaskLinearController, LinearInternalController],
+  controllers: [LinearController, TaskLinearController, LinearInternalController, ProjectsInternalController],
   providers: [LinearApiService, LinearUserMatcherService, LinearSyncService],
   exports: [LinearApiService, LinearUserMatcherService, LinearSyncService],
 })

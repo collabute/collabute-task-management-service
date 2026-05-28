@@ -1,0 +1,26 @@
+---
+description: Task service never runs DB migrations — gateway owns schema and Railway preDeploy applies SQL
+alwaysApply: true
+---
+
+# Database migrations (task service)
+
+**This service does NOT run migrations.**
+
+- Schema source of truth: `collabute-gateway/src/database/schema/`
+- Production applies SQL automatically: Railway gateway `preDeployCommand` → `bun run migrate:deploy`
+- This repo keeps schema **copies** for Drizzle types only.
+
+**Agents must not:**
+
+- Run `drizzle-kit push`, `db:migrate`, or `migrate:*` from this repo
+- Tell users to run manual SQL on shared Postgres
+- Add drizzle migration files here
+
+When adding columns (e.g. `external_tasks.project_id`):
+
+1. Change schema + generate migration in **gateway**
+2. Copy updated schema file here
+3. Deploy **gateway** first (migrations run automatically)
+
+See `collabute-gateway/AGENTS.md`.
