@@ -2,6 +2,7 @@ import {
   BadRequestException,
   ConflictException,
   Injectable,
+  Logger,
   NotFoundException,
   ServiceUnavailableException,
 } from '@nestjs/common';
@@ -18,6 +19,7 @@ import {
 import { LinearApiService } from '../linear/linear-api.service';
 import { LinearUserMatcherService } from '../linear/linear-user-matcher.service';
 import type { LinearUser } from '../linear/linear.types';
+import { runDbWithTransientRetry } from '../common/utils/db-transient-retry';
 import { AssigneeResolverService } from './assignee-resolver.service';
 import { resolveDate } from './date-resolver';
 import { SuggestionsService } from './suggestions.service';
@@ -99,6 +101,8 @@ type ResolvedAssignee = {
 
 @Injectable()
 export class SuggestionModifierService {
+  private readonly logger = new Logger(SuggestionModifierService.name);
+
   constructor(
     private readonly aiService: VercelAiService,
     private readonly assigneeResolver: AssigneeResolverService,
@@ -122,7 +126,11 @@ export class SuggestionModifierService {
       );
     }
 
-    const suggestion = await this.getSuggestion(input.suggestionId, input.organizationId);
+    const suggestion = await runDbWithTransientRetry(
+      'load suggestion for modify',
+      () => this.getSuggestion(input.suggestionId, input.organizationId),
+      { logger: this.logger },
+    );
     if (!suggestion) {
       throw new NotFoundException(`Suggestion ${input.suggestionId} not found`);
     }
@@ -136,7 +144,11 @@ export class SuggestionModifierService {
     const changeFlags = this.getChangeFlags(suggestion, resolvedEditableFields);
 
     if (Object.values(changeFlags).every((value) => !value)) {
-      const current = await this.suggestionsService.getById(input.suggestionId);
+      const current = await runDbWithTransientRetry(
+        'load suggestion after no-op modify',
+        () => this.suggestionsService.getById(input.suggestionId),
+        { logger: this.logger },
+      );
       if (!current) {
         throw new NotFoundException(`Suggestion ${input.suggestionId} not found`);
       }
@@ -191,7 +203,11 @@ export class SuggestionModifierService {
 
     await this.triageService.triageSuggestions([input.suggestionId], suggestion.organizationId);
 
-    const updated = await this.suggestionsService.getById(input.suggestionId);
+    const updated = await runDbWithTransientRetry(
+      'load suggestion after modify',
+      () => this.suggestionsService.getById(input.suggestionId),
+      { logger: this.logger },
+    );
     if (!updated) {
       throw new NotFoundException(`Suggestion ${input.suggestionId} not found`);
     }

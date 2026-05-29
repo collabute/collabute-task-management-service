@@ -1,4 +1,4 @@
-import { BadRequestException } from '@nestjs/common';
+import { BadRequestException, ServiceUnavailableException } from '@nestjs/common';
 import type { ArgumentsHost } from '@nestjs/common';
 import { HttpExceptionFilter } from './http-exception.filter';
 
@@ -71,6 +71,28 @@ describe('HttpExceptionFilter', () => {
       error: {
         code: 'LINEAR_NOT_CONNECTED',
         message: 'No Linear workspace connected',
+        details: undefined,
+      },
+      requestId: 'req_task_123',
+      timestamp: expect.any(String),
+      path: '/api/test',
+    });
+  });
+
+  it('preserves ServiceUnavailable messages for clients', () => {
+    filter.catch(
+      new ServiceUnavailableException(
+        'Database is temporarily unavailable. Please try again in a moment.',
+      ),
+      createMockHost(),
+    );
+
+    expect(mockResponse.status).toHaveBeenCalledWith(503);
+    expect(mockResponse.json).toHaveBeenCalledWith({
+      success: false,
+      error: {
+        code: 'SERVICE_UNAVAILABLE',
+        message: 'Database is temporarily unavailable. Please try again in a moment.',
         details: undefined,
       },
       requestId: 'req_task_123',

@@ -288,6 +288,43 @@ describe('SuggestionModifierService', () => {
     );
   });
 
+  it('retries the initial suggestion load after a transient database failure', async () => {
+    jest.useRealTimers();
+
+    const suggestion = createSuggestion();
+    const updatedSuggestion = createSuggestionDetails({
+      suggestedTitle: 'Ship release by April 20',
+      lastModifiedAt: new Date('2026-03-23T09:00:00.000Z'),
+      lastModificationPrompt: 'Set the title to Ship release by April 20',
+      revisionCount: 1,
+    });
+
+    drizzle.mocks.selectLimit
+      .mockRejectedValueOnce(new Error('Failed query: select from "task_suggestions"'))
+      .mockResolvedValueOnce([suggestion]);
+    aiService.generateStructuredOutput.mockResolvedValue({
+      title: { op: 'set', value: 'Ship release by April 20' },
+      description: { op: 'keep' },
+      priority: { op: 'keep' },
+      dueDate: { op: 'keep' },
+      assignee: { op: 'keep' },
+    });
+    suggestionsService.getById.mockResolvedValue(updatedSuggestion);
+
+    const result = await service.modify({
+      suggestionId: 'sug_123',
+      userId: 'user_123',
+      organizationId: 'org_123',
+      prompt: 'Set the title to Ship release by April 20',
+    });
+
+    expect(result).toBe(updatedSuggestion);
+    expect(drizzle.mocks.selectLimit).toHaveBeenCalledTimes(2);
+
+    jest.useFakeTimers();
+    jest.setSystemTime(new Date('2026-03-23T09:00:00.000Z'));
+  });
+
   it('resolves and stores a new due date from the AI plan', async () => {
     const suggestion = createSuggestion();
     const updatedSuggestion = createSuggestionDetails({

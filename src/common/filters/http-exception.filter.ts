@@ -117,7 +117,7 @@ export class HttpExceptionFilter implements ExceptionFilter {
   }
 
   private sanitizeMessage(status: number, message: string): string {
-    if (status >= HttpStatus.INTERNAL_SERVER_ERROR) {
+    if (status === HttpStatus.INTERNAL_SERVER_ERROR) {
       return 'Internal server error';
     }
 
