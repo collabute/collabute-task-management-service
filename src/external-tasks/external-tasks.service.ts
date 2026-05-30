@@ -6,7 +6,7 @@ import {
   Logger,
   NotFoundException,
 } from '@nestjs/common';
-import { eq, and, desc, sql, gte, or, isNotNull } from 'drizzle-orm';
+import { eq, and, desc, sql, gte, or, isNotNull, notInArray } from 'drizzle-orm';
 import { DrizzleService } from '../database';
 import {
   externalTasks,
@@ -22,6 +22,15 @@ import { runDbWithTransientRetry } from '../common/utils/db-transient-retry';
 import { ContextPublisherService } from '../context-graph/context-publisher.service';
 import { shouldPublishBlockerTransition } from './blocker-signal.util';
 import { AutoAssignService, type AssigneeSuggestion } from './auto-assign.service';
+import {
+  disconnectedExternalTaskSyncStatus,
+  mapConnectionToExternalTaskSyncStatus,
+  type ExternalTaskSyncStatus,
+} from './external-task-sync-status.util';
+import {
+  shouldPersistSyncSuccess,
+  summarizeSyncErrors,
+} from './external-task-sync-outcome.util';
 import type {
   NormalizedTask,
   TaskProviderType,
@@ -43,6 +52,13 @@ export interface SyncResult {
   deleted: number;
   errors: string[];
 }
+
+export type { ExternalTaskSyncStatus } from './external-task-sync-status.util';
+
+export const EXTERNAL_TASK_LIST_DEFAULT_LIMIT = 100;
+export const EXTERNAL_TASK_LIST_MAX_LIMIT = 200;
+
+const SYNC_ERROR_MAX_LENGTH = 500;
 
 import type { LinearTokenSource } from '../common';
 import { JiraTokenService } from '../common';
@@ -266,9 +282,38 @@ export class ExternalTasksService {
   async getSyncStatus(
     organizationId: string,
     providerType: TaskProviderType = 'LINEAR' as TaskProviderType,
-  ): Promise<{ inProgress: boolean }> {
+  ): Promise<ExternalTaskSyncStatus> {
     const connection = await this.getConnection(organizationId, providerType);
-    return { inProgress: connection?.syncInProgress ?? false };
+    if (!connection) {
+      return disconnectedExternalTaskSyncStatus(providerType);
+    }
+
+    return mapConnectionToExternalTaskSyncStatus(connection);
+  }
+
+  private truncateSyncError(message: string): string {
+    return message.length > SYNC_ERROR_MAX_LENGTH
+      ? `${message.slice(0, SYNC_ERROR_MAX_LENGTH)}...`
+      : message;
+  }
+
+  private async recordSyncSuccess(connectionId: string): Promise<void> {
+    const now = new Date();
+    await this.drizzle.db
+      .update(taskProviderConnections)
+      .set({
+        lastFullSyncAt: now,
+        lastSyncSucceededAt: now,
+        lastSyncError: null,
+      })
+      .where(eq(taskProviderConnections.id, connectionId));
+  }
+
+  private async recordSyncFailure(connectionId: string, message: string): Promise<void> {
+    await this.drizzle.db
+      .update(taskProviderConnections)
+      .set({ lastSyncError: this.truncateSyncError(message) })
+      .where(eq(taskProviderConnections.id, connectionId));
   }
 
   /**
@@ -279,6 +324,7 @@ export class ExternalTasksService {
     options?: {
       providerType?: TaskProviderType;
       status?: NormalizedTaskStatus;
+      excludeCompleted?: boolean;
       limit?: number;
       offset?: number;
     },
@@ -291,7 +337,15 @@ export class ExternalTasksService {
 
     if (options?.status) {
       conditions.push(eq(externalTasks.status, options.status));
+    } else if (options?.excludeCompleted) {
+      conditions.push(notInArray(externalTasks.status, ['DONE', 'CANCELLED']));
     }
+
+    const limit = Math.min(
+      options?.limit ?? EXTERNAL_TASK_LIST_DEFAULT_LIMIT,
+      EXTERNAL_TASK_LIST_MAX_LIMIT,
+    );
+    const offset = options?.offset ?? 0;
 
     try {
       const whereClause = and(...conditions);
@@ -304,8 +358,8 @@ export class ExternalTasksService {
               .from(externalTasks)
               .where(whereClause)
               .orderBy(sql`${externalTasks.externalUpdatedAt} DESC NULLS LAST`)
-              .limit(options?.limit ?? 50)
-              .offset(options?.offset ?? 0);
+              .limit(limit)
+              .offset(offset);
 
             const [countResult] = await tx
               .select({ count: sql<number>`count(*)::int` })
@@ -388,6 +442,16 @@ export class ExternalTasksService {
       throw new NotFoundException(`No ${providerType} connection found`);
     }
 
+    if (!connection.syncEnabled) {
+      const message = 'Sync disabled for this connection. Reconnect the integration.';
+      return {
+        created: 0,
+        updated: 0,
+        deleted: 0,
+        errors: [message],
+      };
+    }
+
     const provider =
       providerType === ('LINEAR' as TaskProviderType)
         ? null
@@ -415,19 +479,13 @@ export class ExternalTasksService {
               )
             : await provider!.getTasksSince(since, options?.projectId);
       } else {
-        const listOptions: ListTasksOptions = {
-          projectId: options?.projectId ?? connection.defaultProjectId ?? undefined,
-          limit: 100,
-        };
-        const response =
-          providerType === ('LINEAR' as TaskProviderType)
-            ? await this.runLinearOperationWithTokenPolicy(
-                organizationId,
-                connection,
-                (resolvedProvider) => resolvedProvider.listTasks(listOptions),
-              )
-            : await provider!.listTasks(listOptions);
-        tasks = response.items;
+        tasks = await this.fetchAllTasksForFullSync(
+          organizationId,
+          providerType,
+          connection,
+          provider,
+          options?.projectId,
+        );
       }
 
       this.logger.log(`Fetched ${tasks.length} tasks from ${providerType}`);
@@ -492,20 +550,78 @@ export class ExternalTasksService {
         }
       }
 
-      // Update last sync timestamp
-      await this.drizzle.db
-        .update(taskProviderConnections)
-        .set({ lastFullSyncAt: new Date() })
-        .where(eq(taskProviderConnections.id, connection.id));
-
-      this.logger.log(`Sync complete: ${result.created} created, ${result.updated} updated`);
+      if (shouldPersistSyncSuccess(result.errors)) {
+        await this.recordSyncSuccess(connection.id);
+        this.logger.log(`Sync complete: ${result.created} created, ${result.updated} updated`);
+      } else {
+        const summary = summarizeSyncErrors(result.errors);
+        await this.recordSyncFailure(connection.id, summary);
+        this.logger.warn(summary);
+      }
     } catch (error) {
       const msg = error instanceof Error ? error.message : 'Unknown error';
       result.errors.push(`Sync failed: ${msg}`);
       this.logger.error(`Sync failed: ${msg}`);
+      await this.recordSyncFailure(connection.id, msg);
     }
 
     return result;
+  }
+
+  private async fetchAllTasksForFullSync(
+    organizationId: string,
+    providerType: TaskProviderType,
+    connection: TaskProviderConnection,
+    provider: TaskProvider | null,
+    projectId?: string,
+  ): Promise<NormalizedTask[]> {
+    const pageSize = 100;
+
+    const listAllForProject = async (
+      resolvedProvider: TaskProvider,
+      teamProjectId?: string,
+    ): Promise<NormalizedTask[]> => {
+      const collected: NormalizedTask[] = [];
+      let cursor: string | undefined;
+      let hasMore = true;
+
+      while (hasMore) {
+        const response = await resolvedProvider.listTasks({
+          projectId: teamProjectId,
+          limit: pageSize,
+          cursor,
+        });
+        collected.push(...response.items);
+        hasMore = response.hasMore;
+        cursor = response.cursor;
+      }
+
+      return collected;
+    };
+
+    const listAllProjects = async (resolvedProvider: TaskProvider): Promise<NormalizedTask[]> => {
+      if (projectId) {
+        return listAllForProject(resolvedProvider, projectId);
+      }
+
+      const projects = await resolvedProvider.getProjects();
+      const allTasks: NormalizedTask[] = [];
+      for (const team of projects) {
+        const teamTasks = await listAllForProject(resolvedProvider, team.externalId);
+        allTasks.push(...teamTasks);
+      }
+      return allTasks;
+    };
+
+    if (providerType === ('LINEAR' as TaskProviderType)) {
+      return this.runLinearOperationWithTokenPolicy(organizationId, connection, listAllProjects);
+    }
+
+    if (!provider) {
+      throw new NotFoundException(`No ${providerType} provider`);
+    }
+
+    return listAllProjects(provider);
   }
 
   private async publishTaskBlockerSignal(

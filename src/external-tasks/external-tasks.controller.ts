@@ -18,7 +18,10 @@ import type { Request } from 'express';
 import { z } from 'zod';
 import { CurrentUser, InternalAuthGuard, type RequestUser } from '../common';
 import { ZodValidationPipe } from '../common/pipes';
-import { ExternalTasksService } from './external-tasks.service';
+import {
+  ExternalTasksService,
+  EXTERNAL_TASK_LIST_MAX_LIMIT,
+} from './external-tasks.service';
 import { InngestService } from '../inngest/inngest.service';
 import type { TaskProviderType, NormalizedTaskStatus } from '../providers/types';
 
@@ -91,6 +94,7 @@ export class ExternalTasksController {
     @CurrentUser() user: RequestUser,
     @Query('providerType') providerType?: TaskProviderType,
     @Query('status') status?: string,
+    @Query('excludeCompleted') excludeCompleted?: string,
     @Query('limit') limit?: string,
     @Query('offset') offset?: string,
   ) {
@@ -106,11 +110,15 @@ export class ExternalTasksController {
     }
 
     const parsedLimit = this.parseIntParam(limit, 'limit');
+    if (parsedLimit !== undefined && parsedLimit > EXTERNAL_TASK_LIST_MAX_LIMIT) {
+      throw new BadRequestException(`limit cannot exceed ${EXTERNAL_TASK_LIST_MAX_LIMIT}`);
+    }
     const parsedOffset = this.parseIntParam(offset, 'offset');
 
     const result = await this.externalTasksService.listTasks(user.organizationId, {
       providerType,
       status: normalizedStatus,
+      excludeCompleted: excludeCompleted === 'true',
       limit: parsedLimit,
       offset: parsedOffset,
     });

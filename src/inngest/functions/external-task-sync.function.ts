@@ -36,6 +36,10 @@ export function createExternalTaskSyncFunction(
     {
       id: 'external-task-sync',
       retries: 2,
+      concurrency: {
+        limit: 1,
+        key: 'event.data.organizationId',
+      },
     },
     { event: INNGEST_EVENTS.EXTERNAL_TASK_SYNC_REQUESTED },
     async ({ event, logger }) => {
