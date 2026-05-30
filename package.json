@@ -5,8 +5,10 @@
   "author": "",
   "private": true,
   "license": "UNLICENSED",
+  "packageManager": "pnpm@10.12.4",
   "engines": {
-    "node": "22.x"
+    "node": "22.x",
+    "pnpm": ">=10"
   },
   "scripts": {
     "build": "nest build",
@@ -16,9 +18,9 @@
     "start:dev": "nest start --watch",
     "start:debug": "nest start --debug --watch",
     "start:prod": "node dist/src/main.js",
-    "local:dev": "ENV_FILE=.env.development NODE_ENV=development bun run start:dev",
-    "local:staging": "ENV_FILE=.env.staging NODE_ENV=production bun run start:dev",
-    "local:prod": "ENV_FILE=.env.production NODE_ENV=production bun run start:dev",
+    "local:dev": "ENV_FILE=.env.development NODE_ENV=development pnpm run start:dev",
+    "local:staging": "ENV_FILE=.env.staging NODE_ENV=production pnpm run start:dev",
+    "local:prod": "ENV_FILE=.env.production NODE_ENV=production pnpm run start:dev",
     "lint": "oxlint src test",
     "lint:fix": "oxlint --fix src test",
     "test": "jest",
@@ -26,9 +28,9 @@
     "test:cov": "jest --coverage",
     "test:debug": "node --inspect-brk -r tsconfig-paths/register -r ts-node/register node_modules/.bin/jest --runInBand",
     "test:e2e": "jest --config ./test/jest-e2e.json",
-    "db:generate": "bun run scripts/schema-owner-guard.ts db:generate",
-    "db:migrate": "bun run scripts/schema-owner-guard.ts db:migrate",
-    "db:push": "bun run scripts/schema-owner-guard.ts db:push",
+    "db:generate": "tsx scripts/schema-owner-guard.ts db:generate",
+    "db:migrate": "tsx scripts/schema-owner-guard.ts db:migrate",
+    "db:push": "tsx scripts/schema-owner-guard.ts db:push",
     "db:studio": "drizzle-kit studio"
   },
   "dependencies": {
@@ -76,12 +78,15 @@
     "ts-loader": "^9.5.7",
     "ts-node": "^10.9.2",
     "tsconfig-paths": "^4.2.0",
+    "tsx": "^4.20.3",
     "typescript": "^5.9.3"
   },
-  "overrides": {
-    "lodash": "4.18.1",
-    "path-to-regexp": "8.4.2",
-    "protobufjs": "7.5.6"
+  "pnpm": {
+    "overrides": {
+      "lodash": "4.18.1",
+      "path-to-regexp": "8.4.2",
+      "protobufjs": "7.5.6"
+    }
   },
   "jest": {
     "moduleFileExtensions": [
