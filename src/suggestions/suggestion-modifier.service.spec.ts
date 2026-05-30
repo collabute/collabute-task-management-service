@@ -340,7 +340,7 @@ describe('SuggestionModifierService', () => {
       title: { op: 'keep' },
       description: { op: 'keep' },
       priority: { op: 'keep' },
-      dueDate: { op: 'set', expression: 'tomorrow' },
+      dueDate: { op: 'set', value: '', expression: 'tomorrow' },
       assignee: { op: 'keep' },
     });
     suggestionsService.getById.mockResolvedValue(updatedSuggestion);
@@ -375,7 +375,7 @@ describe('SuggestionModifierService', () => {
       title: { op: 'keep' },
       description: { op: 'keep' },
       priority: { op: 'keep' },
-      dueDate: { op: 'set', expression: 'mid-April 2026' },
+      dueDate: { op: 'set', value: '', expression: 'mid-April 2026' },
       assignee: { op: 'keep' },
     });
     suggestionsService.getById.mockResolvedValue(updatedSuggestion);
@@ -459,7 +459,7 @@ describe('SuggestionModifierService', () => {
       title: { op: 'keep' },
       description: { op: 'keep' },
       priority: { op: 'keep' },
-      dueDate: { op: 'set', expression: 'mid-April 2026' },
+      dueDate: { op: 'set', value: '', expression: 'mid-April 2026' },
       assignee: { op: 'keep' },
     });
     suggestionsService.getById.mockResolvedValue(updatedSuggestion);
@@ -495,7 +495,7 @@ describe('SuggestionModifierService', () => {
       title: { op: 'keep' },
       description: { op: 'keep' },
       priority: { op: 'keep' },
-      dueDate: { op: 'set', expression: 'mid-April 2026' },
+      dueDate: { op: 'set', value: '', expression: 'mid-April 2026' },
       assignee: { op: 'keep' },
     });
     suggestionsService.getById.mockResolvedValue(currentSuggestion);
@@ -890,7 +890,7 @@ describe('SuggestionModifierService', () => {
       title: { op: 'keep' },
       description: { op: 'keep' },
       priority: { op: 'keep' },
-      dueDate: { op: 'set', expression: 'sometime after launch' },
+      dueDate: { op: 'set', value: '', expression: 'sometime after launch' },
       assignee: { op: 'keep' },
     });
 

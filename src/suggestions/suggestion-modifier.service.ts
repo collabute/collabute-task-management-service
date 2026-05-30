@@ -57,8 +57,9 @@ const DueDateOperationSchema = z.union([
   z.object({ op: z.literal('clear') }),
   z.object({
     op: z.literal('set'),
-    value: z.string().optional(),
-    expression: z.string().optional(),
+    // Both fields are required for strict structured-output JSON schema; use "" when unused.
+    value: z.string(),
+    expression: z.string(),
   }),
 ]);
 
@@ -258,7 +259,7 @@ Rules:
 - dueDate must stay "keep" unless the user explicitly asks to change or remove the due date or deadline.
 - assignee must stay "keep" unless the user explicitly asks to change who owns the task.
 - Use assignee.op="self" only when the user clearly means the current authenticated user.
-- For due dates, prefer value as an ISO timestamp when a concrete date is clear. Use expression for relative phrases like "next Friday" or "tomorrow".
+- For due dates with op="set", always include both value and expression strings. Use value as an ISO timestamp when a concrete date is clear and set expression to "". Use expression for relative phrases like "next Friday" or "tomorrow" and set value to "".
 - Do not invent details the user did not request.
 
 Return only the structured object.`;
