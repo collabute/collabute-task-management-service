@@ -151,6 +151,19 @@ export interface ModifySuggestionInput {
   prompt: string;
 }
 
+export interface AssigneeNotInLinearClarification {
+  type: 'assignee_not_in_linear';
+  requestedName: string;
+  message: string;
+}
+
+export type ModifySuggestionResult =
+  | { suggestion: SuggestionWithDetails; clarification?: undefined }
+  | {
+      suggestion: SuggestionWithDetails;
+      clarification: AssigneeNotInLinearClarification;
+    };
+
 export interface ListSuggestionsInput {
   organizationId: string;
   userId?: string;

@@ -15,6 +15,10 @@ jest.mock('@paralleldrive/cuid2', () => ({
 }));
 
 let SuggestionModifierService: typeof import('./suggestion-modifier.service').SuggestionModifierService;
+let LinearTeamRosterLoader: typeof import('./linear-team-roster.loader').LinearTeamRosterLoader;
+let SuggestionAssigneeResolutionService: typeof import('./suggestion-assignee-resolution.service').SuggestionAssigneeResolutionService;
+let SuggestionModificationPlanApplier: typeof import('./suggestion-modification-plan-applier').SuggestionModificationPlanApplier;
+let SuggestionModificationPlanGeneratorService: typeof import('./suggestion-modification-plan-generator.service').SuggestionModificationPlanGeneratorService;
 
 function createDbMock() {
   const selectLimit = jest.fn();
@@ -148,9 +152,6 @@ describe('SuggestionModifierService', () => {
     generateStructuredOutput: jest.Mock;
     isAvailable: jest.Mock;
   };
-  let assigneeResolver: {
-    resolveAssignee: jest.Mock;
-  };
   let contextPublisher: {
     publishSuggestionReviewed: jest.Mock;
   };
@@ -174,6 +175,16 @@ describe('SuggestionModifierService', () => {
 
   beforeAll(async () => {
     ({ SuggestionModifierService } = await import('./suggestion-modifier.service'));
+    ({ LinearTeamRosterLoader } = await import('./linear-team-roster.loader'));
+    ({ SuggestionAssigneeResolutionService } = await import(
+      './suggestion-assignee-resolution.service'
+    ));
+    ({ SuggestionModificationPlanApplier } = await import(
+      './suggestion-modification-plan-applier'
+    ));
+    ({ SuggestionModificationPlanGeneratorService } = await import(
+      './suggestion-modification-plan-generator.service'
+    ));
   });
 
   beforeEach(() => {
@@ -183,9 +194,6 @@ describe('SuggestionModifierService', () => {
     aiService = {
       generateStructuredOutput: jest.fn(),
       isAvailable: jest.fn().mockReturnValue(true),
-    };
-    assigneeResolver = {
-      resolveAssignee: jest.fn(),
     };
     contextPublisher = {
       publishSuggestionReviewed: jest.fn().mockResolvedValue(undefined),
@@ -208,13 +216,31 @@ describe('SuggestionModifierService', () => {
       triageSuggestions: jest.fn().mockResolvedValue(undefined),
     };
 
+    linearApi.getWorkspaceStatus.mockResolvedValue({
+      isConnected: true,
+      defaultTeamId: 'team_123',
+    });
+    linearApi.listTeamMembers.mockResolvedValue([]);
+
+    const rosterLoader = new LinearTeamRosterLoader(linearApi as never, linearUserMatcher as never);
+    const assigneeResolution = new SuggestionAssigneeResolutionService(
+      linearUserMatcher as never,
+      rosterLoader,
+    );
+    const planApplier = new SuggestionModificationPlanApplier(
+      assigneeResolution,
+      rosterLoader,
+    );
+    const planGenerator = new SuggestionModificationPlanGeneratorService(aiService as never);
+
     service = new SuggestionModifierService(
       aiService as never,
-      assigneeResolver as never,
       contextPublisher as never,
       drizzle as never,
-      linearApi as never,
       linearUserMatcher as never,
+      planApplier,
+      planGenerator,
+      rosterLoader,
       suggestionsService as never,
       triageService as never,
     );
@@ -250,7 +276,7 @@ describe('SuggestionModifierService', () => {
       prompt: 'Set the title to Ship release by April 20',
     });
 
-    expect(result).toBe(updatedSuggestion);
+    expect(result.suggestion).toBe(updatedSuggestion);
     expect(drizzle.mocks.updateSet).toHaveBeenCalledWith(
       expect.objectContaining({
         suggestedTitle: 'Ship release by April 20',
@@ -318,7 +344,7 @@ describe('SuggestionModifierService', () => {
       prompt: 'Set the title to Ship release by April 20',
     });
 
-    expect(result).toBe(updatedSuggestion);
+    expect(result.suggestion).toBe(updatedSuggestion);
     expect(drizzle.mocks.selectLimit).toHaveBeenCalledTimes(2);
 
     jest.useFakeTimers();
@@ -444,10 +470,12 @@ describe('SuggestionModifierService', () => {
     );
   });
 
-  it('ignores incidental AI due-date rewrites when the prompt is not about due dates', async () => {
+  it('applies due-date changes when the AI plan sets a due date', async () => {
     const updatedSuggestion = createSuggestionDetails({
-      revisionCount: 4,
-      lastModificationPrompt: 'Previous edit',
+      suggestedDueDate: new Date('2026-04-15T13:00:00.000Z'),
+      rawDueDateExpression: 'mid-April 2026',
+      revisionCount: 5,
+      lastModificationPrompt: 'Move the due date to mid-April 2026',
     });
 
     drizzle.mocks.selectLimit.mockResolvedValue([
@@ -464,16 +492,19 @@ describe('SuggestionModifierService', () => {
     });
     suggestionsService.getById.mockResolvedValue(updatedSuggestion);
 
-    const result = await service.modify({
+    await service.modify({
       suggestionId: 'sug_123',
       userId: 'user_123',
       organizationId: 'org_123',
-      prompt: 'Make this task more detailed',
+      prompt: 'Move the due date to mid-April 2026',
     });
 
-    expect(result).toBe(updatedSuggestion);
-    expect(drizzle.mocks.updateSet).not.toHaveBeenCalled();
-    expect(drizzle.mocks.insertValues).not.toHaveBeenCalled();
+    expect(drizzle.mocks.updateSet).toHaveBeenCalledWith(
+      expect.objectContaining({
+        suggestedDueDate: new Date('2026-04-15T13:00:00.000Z'),
+        rawDueDateExpression: 'mid-April 2026',
+      }),
+    );
   });
 
   it('does not create a bogus revision when a fuzzy due date resolves to the current stored value', async () => {
@@ -507,7 +538,7 @@ describe('SuggestionModifierService', () => {
       prompt: 'Move the due date to mid-April 2026',
     });
 
-    expect(result).toBe(currentSuggestion);
+    expect(result.suggestion).toBe(currentSuggestion);
     expect(drizzle.mocks.updateSet).not.toHaveBeenCalled();
     expect(drizzle.mocks.insertValues).not.toHaveBeenCalled();
   });
@@ -528,18 +559,13 @@ describe('SuggestionModifierService', () => {
       description: { op: 'keep' },
       priority: { op: 'keep' },
       dueDate: { op: 'keep' },
-      assignee: { op: 'keep' },
+      assignee: { op: 'self' },
     });
     linearUserMatcher.findCachedLinearIdentityByPlatformUser.mockResolvedValue({
       linearUserId: 'lin_self',
       displayName: 'Alice Example',
       email: 'alice@example.com',
       platformUserId: 'user_123',
-    });
-    linearUserMatcher.findLinearUserByPlatformUser.mockResolvedValue('lin_self');
-    linearApi.getWorkspaceStatus.mockResolvedValue({
-      isConnected: true,
-      defaultTeamId: 'team_123',
     });
     linearApi.listTeamMembers.mockResolvedValue([
       {
@@ -607,21 +633,11 @@ describe('SuggestionModifierService', () => {
       description: { op: 'keep' },
       priority: { op: 'keep' },
       dueDate: { op: 'keep' },
-      assignee: { op: 'set', value: 'Sadi Example' },
-    });
-    linearApi.getWorkspaceStatus.mockResolvedValue({
-      isConnected: true,
-      defaultTeamId: 'team_123',
+      assignee: { op: 'set', linearUserId: 'lin_sadi' },
     });
     linearApi.listTeamMembers.mockRejectedValue(reconnectRequired);
     linearUserMatcher.listCachedOrgLinearUsers.mockResolvedValue(cachedMembers);
-    assigneeResolver.resolveAssignee.mockReturnValue({
-      linearUserId: 'lin_sadi',
-      displayName: 'Sadi Example',
-      platformUserId: 'user_sadi',
-      confidence: 1,
-      matchReason: 'exact_name',
-    });
+    linearUserMatcher.findPlatformUserByLinearUser.mockResolvedValue('user_sadi');
     suggestionsService.getById.mockResolvedValue(updatedSuggestion);
 
     await service.modify({
@@ -640,45 +656,48 @@ describe('SuggestionModifierService', () => {
     );
   });
 
-  it('rejects unresolved named assignees', async () => {
+  it('returns clarification when the assignee is not on the Linear roster', async () => {
+    const currentSuggestion = createSuggestionDetails();
     drizzle.mocks.selectLimit.mockResolvedValue([createSuggestion()]);
     aiService.generateStructuredOutput.mockResolvedValue({
       title: { op: 'keep' },
       description: { op: 'keep' },
       priority: { op: 'keep' },
       dueDate: { op: 'keep' },
-      assignee: { op: 'set', value: 'Bob Unknown' },
-    });
-    linearApi.getWorkspaceStatus.mockResolvedValue({
-      isConnected: true,
-      defaultTeamId: 'team_123',
-    });
-    linearApi.listTeamMembers.mockResolvedValue([
-      {
-        id: 'lin_alice',
-        name: 'Alice Example',
-        displayName: 'Alice Example',
-        email: 'alice@example.com',
-        active: true,
+      assignee: {
+        op: 'unresolved',
+        requestedName: 'Bob Unknown',
+        message:
+          'Bob Unknown is not on your Linear team. Add them in Linear or choose another assignee.',
       },
-    ]);
-    assigneeResolver.resolveAssignee.mockReturnValue(null);
+    });
+    suggestionsService.getById.mockResolvedValue(currentSuggestion);
 
-    await expect(
-      service.modify({
-        suggestionId: 'sug_123',
-        userId: 'user_123',
-        organizationId: 'org_123',
-        prompt: 'Assign it to Bob Unknown',
-      }),
-    ).rejects.toThrow(new BadRequestException('Unable to resolve assignee "Bob Unknown"'));
+    const result = await service.modify({
+      suggestionId: 'sug_123',
+      userId: 'user_123',
+      organizationId: 'org_123',
+      prompt: 'Assign it to Bob Unknown',
+    });
+
+    expect(result.clarification).toEqual({
+      type: 'assignee_not_in_linear',
+      requestedName: 'Bob Unknown',
+      message:
+        'Bob Unknown is not on your Linear team. Add them in Linear or choose another assignee.',
+    });
+    expect(result.suggestion).toBe(currentSuggestion);
+    expect(drizzle.mocks.updateSet).not.toHaveBeenCalled();
+    expect(drizzle.mocks.insertValues).not.toHaveBeenCalled();
+    expect(triageService.triageSuggestions).not.toHaveBeenCalled();
   });
 
-  it('returns reconnect-required when an explicit assignee change cannot be resolved from cache', async () => {
+  it('returns clarification when assignee id is missing from cached roster after reconnect', async () => {
     const reconnectRequired = new BadRequestException({
       code: 'LINEAR_RECONNECT_REQUIRED',
       message: 'Linear access token expired. Please reconnect your Linear workspace.',
     });
+    const currentSuggestion = createSuggestionDetails();
 
     drizzle.mocks.selectLimit.mockResolvedValue([createSuggestion()]);
     aiService.generateStructuredOutput.mockResolvedValue({
@@ -686,26 +705,21 @@ describe('SuggestionModifierService', () => {
       description: { op: 'keep' },
       priority: { op: 'keep' },
       dueDate: { op: 'keep' },
-      assignee: { op: 'set', value: 'Sadi Example' },
-    });
-    linearApi.getWorkspaceStatus.mockResolvedValue({
-      isConnected: true,
-      defaultTeamId: 'team_123',
+      assignee: { op: 'set', linearUserId: 'lin_missing' },
     });
     linearApi.listTeamMembers.mockRejectedValue(reconnectRequired);
     linearUserMatcher.listCachedOrgLinearUsers.mockResolvedValue([]);
+    suggestionsService.getById.mockResolvedValue(currentSuggestion);
 
-    try {
-      await service.modify({
-        suggestionId: 'sug_123',
-        userId: 'user_123',
-        organizationId: 'org_123',
-        prompt: 'Assign this to Sadi Example',
-      });
-      throw new Error('Expected modify() to throw');
-    } catch (error) {
-      expect(error).toBe(reconnectRequired);
-    }
+    const result = await service.modify({
+      suggestionId: 'sug_123',
+      userId: 'user_123',
+      organizationId: 'org_123',
+      prompt: 'Assign this to Sadi Example',
+    });
+
+    expect(result.clarification?.type).toBe('assignee_not_in_linear');
+    expect(drizzle.mocks.updateSet).not.toHaveBeenCalled();
   });
 
   it('returns the current suggestion on a no-op edit without creating a revision', async () => {
@@ -731,7 +745,7 @@ describe('SuggestionModifierService', () => {
       prompt: 'Keep it the same',
     });
 
-    expect(result).toBe(currentSuggestion);
+    expect(result.suggestion).toBe(currentSuggestion);
     expect(drizzle.mocks.updateSet).not.toHaveBeenCalled();
     expect(drizzle.mocks.insertValues).not.toHaveBeenCalled();
     expect(triageService.triageSuggestions).not.toHaveBeenCalled();
@@ -795,7 +809,7 @@ describe('SuggestionModifierService', () => {
     ).rejects.toThrow(new NotFoundException('Suggestion sug_123 not found'));
   });
 
-  it('does not force self-assignment when the prompt explicitly negates it', async () => {
+  it('assigns by linearUserId when the AI plan selects a roster member', async () => {
     const suggestion = createSuggestion();
     const updatedSuggestion = createSuggestionDetails({
       suggestedAssigneeLinearId: 'lin_john',
@@ -809,11 +823,7 @@ describe('SuggestionModifierService', () => {
       description: { op: 'keep' },
       priority: { op: 'keep' },
       dueDate: { op: 'keep' },
-      assignee: { op: 'set', value: 'John Example' },
-    });
-    linearApi.getWorkspaceStatus.mockResolvedValue({
-      isConnected: true,
-      defaultTeamId: 'team_123',
+      assignee: { op: 'set', linearUserId: 'lin_john' },
     });
     linearApi.listTeamMembers.mockResolvedValue([
       {
@@ -824,12 +834,6 @@ describe('SuggestionModifierService', () => {
         active: true,
       },
     ]);
-    assigneeResolver.resolveAssignee.mockReturnValue({
-      linearUserId: 'lin_john',
-      displayName: 'John Example',
-      confidence: 1,
-      matchReason: 'exact_name',
-    });
     linearUserMatcher.findPlatformUserByLinearUser.mockResolvedValue('user_john');
     suggestionsService.getById.mockResolvedValue(updatedSuggestion);
 
@@ -837,10 +841,9 @@ describe('SuggestionModifierService', () => {
       suggestionId: 'sug_123',
       userId: 'user_123',
       organizationId: 'org_123',
-      prompt: "Don't assign this to me, assign it to John Example",
+      prompt: "Assign it to John Example",
     });
 
-    expect(linearUserMatcher.findLinearUserByPlatformUser).not.toHaveBeenCalled();
     expect(drizzle.mocks.updateSet).toHaveBeenCalledWith(
       expect.objectContaining({
         suggestedAssigneeId: 'user_john',
@@ -850,7 +853,7 @@ describe('SuggestionModifierService', () => {
     );
   });
 
-  it('ignores incidental AI assignee rewrites when the prompt is not about assignees', async () => {
+  it('updates title without changing assignee when the AI plan keeps assignee', async () => {
     const updatedSuggestion = createSuggestionDetails({
       suggestedTitle: 'Ship release with more detail',
       revisionCount: 1,
@@ -862,7 +865,7 @@ describe('SuggestionModifierService', () => {
       description: { op: 'keep' },
       priority: { op: 'keep' },
       dueDate: { op: 'keep' },
-      assignee: { op: 'set', value: 'Sadi Example' },
+      assignee: { op: 'keep' },
     });
     suggestionsService.getById.mockResolvedValue(updatedSuggestion);
 
@@ -873,7 +876,6 @@ describe('SuggestionModifierService', () => {
       prompt: 'Make the task more detailed',
     });
 
-    expect(linearApi.listTeamMembers).not.toHaveBeenCalled();
     expect(drizzle.mocks.updateSet).toHaveBeenCalledWith(
       expect.objectContaining({
         suggestedTitle: 'Ship release with more detail',

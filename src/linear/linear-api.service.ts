@@ -347,7 +347,7 @@ export class LinearApiService {
 
   async getActiveSprint(
     organizationId: string,
-    teamId?: string,
+    projectOrTeamId?: string,
   ): Promise<{
     id: string;
     name: string;
@@ -357,31 +357,72 @@ export class LinearApiService {
     inProgressCount?: number;
   } | null> {
     try {
-      let resolvedTeamId = teamId;
-      if (!resolvedTeamId) {
-        const [workspace] = await this.drizzle.db
-          .select({ defaultTeamId: linearWorkspaces.defaultTeamId })
-          .from(linearWorkspaces)
-          .where(eq(linearWorkspaces.organizationId, organizationId))
-          .limit(1);
-        resolvedTeamId = workspace?.defaultTeamId ?? undefined;
+      const provided = projectOrTeamId?.trim();
+
+      // No id supplied: fall back to the workspace default team.
+      if (!provided) {
+        const defaultTeamId = await this.getDefaultTeamId(organizationId);
+        if (!defaultTeamId) return null;
+        const result = await this.fetchActiveCycleForTeam(organizationId, defaultTeamId);
+        return result.sprint;
       }
 
-      if (!resolvedTeamId) return null;
+      // Common case: synced Linear tasks store the team id, so query directly.
+      const direct = await this.fetchActiveCycleForTeam(organizationId, provided);
+      if (direct.status === 'ok') return direct.sprint;
 
-      const data = await this.executeQuery<{
-        team: {
-          activeCycle: {
-            id: string;
-            name: string;
-            startsAt: string;
-            endsAt: string;
-            issueCountHistory: number[];
-            completedIssueCountHistory: number[];
-            progress: number;
-          } | null;
-        };
-      }>(
+      // Provided id was not a team — resolve it as a Linear project → team.
+      // Do NOT fall back to the default team here: an explicit id that matches
+      // nothing should report no sprint rather than another team's cycle.
+      const teamIdFromProject = await this.tryResolveTeamIdFromLinearProject(
+        organizationId,
+        provided,
+      );
+      if (!teamIdFromProject) return null;
+
+      const viaProject = await this.fetchActiveCycleForTeam(
+        organizationId,
+        teamIdFromProject,
+      );
+      return viaProject.sprint;
+    } catch (error) {
+      this.logger.debug(
+        `Could not fetch active sprint: ${error instanceof Error ? error.message : 'Unknown'}`,
+      );
+      return null;
+    }
+  }
+
+  private async fetchActiveCycleForTeam(
+    organizationId: string,
+    teamId: string,
+  ): Promise<{
+    status: 'ok' | 'team-not-found';
+    sprint: {
+      id: string;
+      name: string;
+      startsAt: string;
+      endsAt: string;
+      openIssueCount?: number;
+      inProgressCount?: number;
+    } | null;
+  }> {
+    let data: {
+      team: {
+        activeCycle: {
+          id: string;
+          name: string;
+          startsAt: string;
+          endsAt: string;
+          issueCountHistory: number[];
+          completedIssueCountHistory: number[];
+          progress: number;
+        } | null;
+      } | null;
+    };
+
+    try {
+      data = await this.executeQuery(
         organizationId,
         `query($teamId: String!) {
           team(id: $teamId) {
@@ -391,31 +432,85 @@ export class LinearApiService {
             }
           }
         }`,
-        { teamId: resolvedTeamId },
+        { teamId },
       );
+    } catch (error) {
+      // A non-team id (e.g. a Linear project id) surfaces as a reference error.
+      if (this.isReferenceNotFoundError(error)) {
+        return { status: 'team-not-found', sprint: null };
+      }
+      throw error;
+    }
 
-      const cycle = data.team.activeCycle;
-      if (!cycle) return null;
+    if (!data.team) return { status: 'team-not-found', sprint: null };
 
-      const totalIssues = cycle.issueCountHistory.at(-1) ?? 0;
-      const completedIssues = cycle.completedIssueCountHistory.at(-1) ?? 0;
-      const openIssues = totalIssues - completedIssues;
-      const inProgress = Math.round(openIssues * cycle.progress);
+    const cycle = data.team.activeCycle;
+    if (!cycle) return { status: 'ok', sprint: null };
 
-      return {
+    const totalIssues = cycle.issueCountHistory.at(-1) ?? 0;
+    const completedIssues = cycle.completedIssueCountHistory.at(-1) ?? 0;
+    const openIssues = totalIssues - completedIssues;
+    const inProgress = Math.round(openIssues * cycle.progress);
+
+    return {
+      status: 'ok',
+      sprint: {
         id: cycle.id,
         name: cycle.name,
         startsAt: cycle.startsAt,
         endsAt: cycle.endsAt,
         openIssueCount: openIssues,
         inProgressCount: inProgress,
-      };
-    } catch (error) {
-      this.logger.debug(
-        `Could not fetch active sprint: ${error instanceof Error ? error.message : 'Unknown'}`,
+      },
+    };
+  }
+
+  private async getDefaultTeamId(organizationId: string): Promise<string | undefined> {
+    const [workspace] = await this.drizzle.db
+      .select({ defaultTeamId: linearWorkspaces.defaultTeamId })
+      .from(linearWorkspaces)
+      .where(eq(linearWorkspaces.organizationId, organizationId))
+      .limit(1);
+    return workspace?.defaultTeamId ?? undefined;
+  }
+
+  private async tryResolveTeamIdFromLinearProject(
+    organizationId: string,
+    projectId: string,
+  ): Promise<string | null> {
+    try {
+      const data = await this.executeQuery<{
+        project: { teams: { nodes: Array<{ id: string }> } } | null;
+      }>(
+        organizationId,
+        `query($id: String!) {
+          project(id: $id) {
+            teams { nodes { id } }
+          }
+        }`,
+        { id: projectId },
       );
+      const teams = data.project?.teams.nodes ?? [];
+      if (teams.length > 1) {
+        // Linear projects can span multiple teams; we use the first team's
+        // cycle. Multi-team projects may need richer per-team handling later.
+        this.logger.debug(
+          `Linear project ${projectId} spans ${teams.length} teams; using first team ${teams[0]?.id} for sprint summary`,
+        );
+      }
+      return teams[0]?.id ?? null;
+    } catch {
       return null;
     }
+  }
+
+  private isReferenceNotFoundError(error: unknown): boolean {
+    if (!(error instanceof BadRequestException)) return false;
+    const response = error.getResponse();
+    if (typeof response !== 'object' || response === null) return false;
+    return (
+      (response as { code?: string }).code === 'LINEAR_API_REFERENCE_NOT_FOUND'
+    );
   }
 
   async getIssue(organizationId: string, issueId: string): Promise<LinearIssue | null> {

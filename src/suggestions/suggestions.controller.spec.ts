@@ -96,7 +96,7 @@ describe('SuggestionsController modify endpoints', () => {
 
   it('uses the authenticated user when modifying a suggestion', async () => {
     const suggestion = createSuggestionDetails();
-    modifierService.modify.mockResolvedValue(suggestion);
+    modifierService.modify.mockResolvedValue({ suggestion });
 
     const result = await controller.modify('sug_123', currentUser, {
       userId: 'spoofed_user',
@@ -112,9 +112,34 @@ describe('SuggestionsController modify endpoints', () => {
     expect(result).toEqual({ suggestion });
   });
 
+  it('returns clarification metadata when modify needs assignee follow-up', async () => {
+    const suggestion = createSuggestionDetails();
+    modifierService.modify.mockResolvedValue({
+      suggestion,
+      clarification: {
+        type: 'assignee_not_in_linear',
+        requestedName: 'Bob Unknown',
+        message: 'Bob Unknown is not on your Linear team.',
+      },
+    });
+
+    const result = await controller.modify('sug_123', currentUser, {
+      prompt: 'Assign to Bob Unknown',
+    });
+
+    expect(result).toEqual({
+      suggestion,
+      clarification: {
+        type: 'assignee_not_in_linear',
+        requestedName: 'Bob Unknown',
+        message: 'Bob Unknown is not on your Linear team.',
+      },
+    });
+  });
+
   it('supports the PATCH /suggestions/:id alias route', async () => {
     const suggestion = createSuggestionDetails({ revisionCount: 3 });
-    modifierService.modify.mockResolvedValue(suggestion);
+    modifierService.modify.mockResolvedValue({ suggestion });
 
     const result = await controller.updateSuggestion('sug_123', currentUser, {
       userId: 'spoofed_user',
