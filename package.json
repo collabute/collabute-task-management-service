@@ -11,7 +11,7 @@
     "pnpm": ">=10"
   },
   "scripts": {
-    "build": "nest build",
+    "build": "node scripts/debug-build-config.mjs && nest build",
     "format": "oxfmt src test",
     "format:check": "oxfmt --check src test",
     "start": "nest start",

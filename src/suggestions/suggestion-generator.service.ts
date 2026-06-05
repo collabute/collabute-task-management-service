@@ -28,6 +28,7 @@ import { LinearApiService } from '../linear/linear-api.service';
 import { ExternalTasksService } from '../external-tasks/external-tasks.service';
 import { ContextPublisherService } from '../context-graph/context-publisher.service';
 import { GatewayMemoryClient } from '../common';
+import { resolveTranscriptCitation } from './resolve-transcript-citation';
 
 const DEFAULT_MODEL = 'openai/gpt-5.4-mini';
 
@@ -125,6 +126,9 @@ interface EnhancedAISuggestion extends AISuggestion {
 interface ProcessedSuggestion extends EnhancedAISuggestion {
   resolvedAssigneeLinearId?: string;
   resolvedRelatedTaskIds?: string[];
+  sourceSegmentId?: string | null;
+  sourceStartTime?: number | null;
+  sourceEndTime?: number | null;
 }
 
 @Injectable()
@@ -245,6 +249,9 @@ export class SuggestionGeneratorService {
             sourceType: 'meeting',
             sourceMeetingId: input.meetingId,
             sourceContext: suggestion.sourceContext,
+            sourceSegmentId: suggestion.sourceSegmentId ?? null,
+            sourceStartTime: suggestion.sourceStartTime ?? null,
+            sourceEndTime: suggestion.sourceEndTime ?? null,
             title: suggestion.title,
             description: suggestion.description,
             suggestedTitle: suggestion.suggestedTitle,
@@ -400,6 +407,17 @@ export class SuggestionGeneratorService {
             return task?.id;
           })
           .filter((id): id is string => !!id);
+      }
+
+      const citation = resolveTranscriptCitation({
+        quote: suggestion.sourceContext,
+        timestampSeconds: suggestion.timestampContext,
+        segments: input.transcriptSegments ?? [],
+      });
+      if (citation) {
+        processed.sourceSegmentId = citation.sourceSegmentId;
+        processed.sourceStartTime = citation.sourceStartTime;
+        processed.sourceEndTime = citation.sourceEndTime;
       }
 
       return processed;

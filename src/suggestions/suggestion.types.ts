@@ -31,6 +31,7 @@ export interface LinearTeamMember {
 
 // Transcript segment with timing for context enrichment
 export interface TranscriptSegment {
+  id?: string;
   text: string;
   startTime: number; // seconds from meeting start
   endTime?: number;
@@ -183,6 +184,9 @@ export interface SuggestionWithDetails {
   sourceType: string;
   sourceMeetingId: string | null;
   sourceContext: string | null;
+  sourceSegmentId: string | null;
+  sourceStartTime: number | null;
+  sourceEndTime: number | null;
   suggestedTitle: string | null;
   suggestedDescription: string | null;
   suggestedPriority: NormalizedTaskPriority | null;
