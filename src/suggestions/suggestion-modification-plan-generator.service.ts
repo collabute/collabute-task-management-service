@@ -10,8 +10,7 @@ import {
   type SuggestionModificationPlan,
 } from './suggestion-modification-plan.schema';
 import type { LinearTeamMember } from './suggestion.types';
-
-const DEFAULT_MODEL = 'openai/gpt-5.4-mini';
+import { DEFAULT_MODEL } from '../common/constants';
 
 type SuggestionRow = typeof taskSuggestions.$inferSelect;
 

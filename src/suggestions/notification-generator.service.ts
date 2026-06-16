@@ -3,8 +3,7 @@ import { generateText, Output } from 'ai';
 import { z } from 'zod';
 import { VercelAiService, PosthogAnalyticsService, type LlmAnalyticsContext } from '../ai';
 import type { SuggestionWithDetails } from './suggestion.types';
-
-const DEFAULT_MODEL = 'openai/gpt-5.4-mini';
+import { DEFAULT_MODEL } from '../common/constants';
 
 // Zod schema for structured output
 const NotificationContentSchema = z.object({
