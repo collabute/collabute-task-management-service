@@ -52,8 +52,8 @@ export const envSchema = z.object({
   POSTHOG_PROJECT_API_KEY: z.string().optional(),
   POSTHOG_HOST: optionalUrlString(),
 
-  // AI model overrides (optional — services fall back to hardcoded defaults)
-  AI_DEFAULT_MODEL: z.string().optional(),
+  // AI model override — set DEFAULT_MODEL to switch all LLM calls at once
+  DEFAULT_MODEL: z.string().optional(),
 
   // CORS
   CORS_ORIGINS: z.string().optional(),
