@@ -540,7 +540,12 @@ export class ExternalTasksService {
               organizationId,
             }).returning();
             if (created) {
-              void this.publishTaskBlockerSignal(organizationId, created.id, null, task);
+              void this.publishTaskBlockerSignal(organizationId, created.id, null, task).catch(
+                (err) =>
+                  this.logger.warn(
+                    `Failed to publish blocker signal for ${task.externalKey}: ${err instanceof Error ? err.message : String(err)}`,
+                  ),
+              );
             }
             result.created++;
           }
@@ -576,6 +581,7 @@ export class ExternalTasksService {
     projectId?: string,
   ): Promise<NormalizedTask[]> {
     const pageSize = 100;
+    const maxPages = 500;
 
     const listAllForProject = async (
       resolvedProvider: TaskProvider,
@@ -584,8 +590,15 @@ export class ExternalTasksService {
       const collected: NormalizedTask[] = [];
       let cursor: string | undefined;
       let hasMore = true;
+      let pages = 0;
 
       while (hasMore) {
+        if (pages >= maxPages) {
+          this.logger.warn(
+            `Full sync pagination cap (${maxPages} pages) reached for project ${teamProjectId ?? 'all'}; stopping with ${collected.length} tasks. Possible non-advancing cursor or oversized workspace.`,
+          );
+          break;
+        }
         const response = await resolvedProvider.listTasks({
           projectId: teamProjectId,
           limit: pageSize,
@@ -594,6 +607,7 @@ export class ExternalTasksService {
         collected.push(...response.items);
         hasMore = response.hasMore;
         cursor = response.cursor;
+        pages++;
       }
 
       return collected;

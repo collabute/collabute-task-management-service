@@ -8,6 +8,7 @@ import {
 } from '@nestjs/common';
 import type { Request, Response } from 'express';
 import { randomUUID } from 'node:crypto';
+import { TRANSIENT_DB_USER_MESSAGE } from '../utils/db-transient-retry';
 
 interface ErrorResponse {
   success: false;
@@ -117,7 +118,16 @@ export class HttpExceptionFilter implements ExceptionFilter {
   }
 
   private sanitizeMessage(status: number, message: string): string {
-    if (status === HttpStatus.INTERNAL_SERVER_ERROR) {
+    if (status >= HttpStatus.INTERNAL_SERVER_ERROR) {
+      // Allowlist only the known friendly transient-DB 503 message; all other
+      // 5xx messages (incl. raw 502/503/504 exception text) are sanitized.
+      if (
+        status === HttpStatus.SERVICE_UNAVAILABLE &&
+        message === TRANSIENT_DB_USER_MESSAGE
+      ) {
+        return message;
+      }
+
       return 'Internal server error';
     }
 

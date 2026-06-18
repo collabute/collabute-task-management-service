@@ -2,14 +2,10 @@ import { Logger, ServiceUnavailableException } from '@nestjs/common';
 
 export const DB_TRANSIENT_RETRY_DELAY_MS = 150;
 
-const TRANSIENT_DB_USER_MESSAGE =
+export const TRANSIENT_DB_USER_MESSAGE =
   'Database is temporarily unavailable. Please try again in a moment.';
 
 export function isTransientDbConnectionError(error: unknown): boolean {
-  if (error instanceof Error && /^Failed query:/i.test(error.message)) {
-    return true;
-  }
-
   const visited = new Set<unknown>();
   let current: unknown = error;
 
@@ -37,8 +33,7 @@ export function isTransientDbConnectionError(error: unknown): boolean {
       errno === 'ETIMEDOUT' ||
       /connection terminated unexpectedly/i.test(message) ||
       /terminating connection/i.test(message) ||
-      /connection reset/i.test(message) ||
-      /^Failed query:/i.test(message)
+      /connection reset/i.test(message)
     ) {
       return true;
     }

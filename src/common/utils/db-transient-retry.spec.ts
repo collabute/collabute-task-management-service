@@ -6,12 +6,22 @@ import {
 
 describe('db-transient-retry', () => {
   describe('isTransientDbConnectionError', () => {
-    it('detects drizzle Failed query errors', () => {
+    it('does not treat a bare drizzle "Failed query" error as transient', () => {
       expect(
         isTransientDbConnectionError(
           new Error('Failed query: select "id" from "task_suggestions"'),
         ),
-      ).toBe(true);
+      ).toBe(false);
+    });
+
+    it('detects a "Failed query" error whose cause chain has a connection code', () => {
+      const error = new Error('Failed query: select "id" from "task_suggestions"');
+      (error as Error & { cause: Error }).cause = Object.assign(
+        new Error('terminating connection due to administrator command'),
+        { code: '57P01' },
+      );
+
+      expect(isTransientDbConnectionError(error)).toBe(true);
     });
 
     it('detects postgres connection reset codes in the cause chain', () => {
@@ -32,7 +42,9 @@ describe('db-transient-retry', () => {
     it('retries once and returns the second successful result', async () => {
       const operation = jest
         .fn()
-        .mockRejectedValueOnce(new Error('Failed query: select 1'))
+        .mockRejectedValueOnce(
+          Object.assign(new Error('connection terminated unexpectedly'), { code: '08006' }),
+        )
         .mockResolvedValueOnce('ok');
 
       await expect(
@@ -47,7 +59,9 @@ describe('db-transient-retry', () => {
     it('throws ServiceUnavailableException when retry still fails transiently', async () => {
       const operation = jest
         .fn()
-        .mockRejectedValue(new Error('Failed query: select 1'));
+        .mockRejectedValue(
+          Object.assign(new Error('connection terminated unexpectedly'), { code: '08006' }),
+        );
 
       await expect(runDbWithTransientRetry('load suggestion', operation)).rejects.toMatchObject({
         message: 'Database is temporarily unavailable. Please try again in a moment.',

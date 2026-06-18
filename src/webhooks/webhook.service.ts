@@ -185,7 +185,11 @@ export class WebhookService {
       description: created.description,
       status: created.status,
       priority: created.priority,
-    });
+    }).catch((err) =>
+      this.logger.warn(
+        `Failed to publish blocker signal for ${created.externalKey}: ${err instanceof Error ? err.message : String(err)}`,
+      ),
+    );
     void this.createTicketUpdateNotification(connection, {
       action: 'created',
       providerName: 'Linear',
@@ -221,7 +225,11 @@ export class WebhookService {
       description: (issueData.description as string | null | undefined) ?? existing.description,
       status: this.mapLinearStatus(issueData),
       priority: mapPriorityFromLinear((issueData.priority as number) ?? 0),
-    });
+    }).catch((err) =>
+      this.logger.warn(
+        `Failed to publish blocker signal for ${existing.externalKey}: ${err instanceof Error ? err.message : String(err)}`,
+      ),
+    );
     void this.createTicketUpdateNotification(connection, {
       action: 'updated',
       providerName: 'Linear',
