@@ -43,6 +43,18 @@ export interface SuggestionGeneratedEventData {
   };
 }
 
+export interface BlockerSignalEventData {
+  id: string;
+  organizationId: string;
+  title: string;
+  description: string;
+  severity: 'low' | 'medium' | 'high' | 'urgent';
+  sourceType: 'meeting' | 'task' | 'decision';
+  sourceId: string;
+  detectedBy?: string;
+  evidenceSnippet?: string;
+}
+
 @Injectable()
 export class ContextPublisherService {
   private readonly logger = new Logger(ContextPublisherService.name);
@@ -60,6 +72,14 @@ export class ContextPublisherService {
   async publishSuggestionGenerated(data: SuggestionGeneratedEventData): Promise<void> {
     await this.publish({
       type: 'suggestion.generated',
+      timestamp: new Date().toISOString(),
+      data,
+    });
+  }
+
+  async publishBlockerSignal(data: BlockerSignalEventData): Promise<void> {
+    await this.publish({
+      type: 'blocker.signal',
       timestamp: new Date().toISOString(),
       data,
     });

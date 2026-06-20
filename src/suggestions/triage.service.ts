@@ -8,8 +8,7 @@ import { DrizzleService } from '../database/drizzle.service';
 import { taskSuggestions } from '../database/schema';
 import { LinearApiService } from '../linear/linear-api.service';
 import { GatewayMemoryClient } from '../common';
-
-const DEFAULT_MODEL = 'openai/gpt-5.4-mini';
+import { DEFAULT_MODEL } from '../common/constants';
 
 // Zod schema for structured output
 const TriageResultSchema = z.object({

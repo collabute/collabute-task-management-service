@@ -3,8 +3,7 @@ import { generateText, Output, NoObjectGeneratedError } from 'ai';
 import { z } from 'zod';
 import { VercelAiService, type LlmAnalyticsContext } from '../ai/vercel-ai.service';
 import { PosthogAnalyticsService } from '../ai/posthog-analytics.service';
-
-const DEFAULT_MODEL = 'openai/gpt-5.4-mini';
+import { DEFAULT_MODEL } from '../common/constants';
 const AUTO_ASSIGN_AI_TIMEOUT_MS = 12_000;
 
 const AssigneeSuggestionSchema = z.object({

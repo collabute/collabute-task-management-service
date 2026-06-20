@@ -140,7 +140,14 @@ export class GatewayMemoryClient {
   private readonly internalKey: string;
 
   constructor(private readonly config: ConfigService) {
-    this.gatewayUrl = this.config.get<string>('GATEWAY_URL') ?? 'http://localhost:8080';
+    // Deployments set API_GATEWAY_URL (the convention used by every other
+    // client here and across services); GATEWAY_URL is the local-dev name.
+    // Reading only GATEWAY_URL silently fell back to localhost in prod/dev,
+    // so all memory/auto-assign calls failed with "fetch failed".
+    this.gatewayUrl =
+      this.config.get<string>('GATEWAY_URL') ??
+      this.config.get<string>('API_GATEWAY_URL') ??
+      'http://localhost:8080';
     this.internalKey = this.config.get<string>('INTERNAL_SERVICE_KEY') ?? '';
   }
 

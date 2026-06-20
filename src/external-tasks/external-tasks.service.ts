@@ -6,7 +6,7 @@ import {
   Logger,
   NotFoundException,
 } from '@nestjs/common';
-import { eq, and, desc, sql, gte, or, isNotNull } from 'drizzle-orm';
+import { eq, and, desc, sql, gte, or, isNotNull, notInArray } from 'drizzle-orm';
 import { DrizzleService } from '../database';
 import {
   externalTasks,
@@ -18,7 +18,19 @@ import {
 import { TaskProviderFactoryService } from '../providers';
 import { TokenEncryptionService, LinearTokenService } from '../common';
 import { GatewayMemoryClient } from '../common/clients/gateway-memory.client';
+import { runDbWithTransientRetry } from '../common/utils/db-transient-retry';
+import { ContextPublisherService } from '../context-graph/context-publisher.service';
+import { shouldPublishBlockerTransition } from './blocker-signal.util';
 import { AutoAssignService, type AssigneeSuggestion } from './auto-assign.service';
+import {
+  disconnectedExternalTaskSyncStatus,
+  mapConnectionToExternalTaskSyncStatus,
+  type ExternalTaskSyncStatus,
+} from './external-task-sync-status.util';
+import {
+  shouldPersistSyncSuccess,
+  summarizeSyncErrors,
+} from './external-task-sync-outcome.util';
 import type {
   NormalizedTask,
   TaskProviderType,
@@ -41,13 +53,19 @@ export interface SyncResult {
   errors: string[];
 }
 
+export type { ExternalTaskSyncStatus } from './external-task-sync-status.util';
+
+export const EXTERNAL_TASK_LIST_DEFAULT_LIMIT = 100;
+export const EXTERNAL_TASK_LIST_MAX_LIMIT = 200;
+
+const SYNC_ERROR_MAX_LENGTH = 500;
+
 import type { LinearTokenSource } from '../common';
 import { JiraTokenService } from '../common';
 
 @Injectable()
 export class ExternalTasksService {
   private readonly logger = new Logger(ExternalTasksService.name);
-  private static readonly DB_READ_RETRY_DELAY_MS = 150;
 
   constructor(
     private readonly drizzle: DrizzleService,
@@ -57,73 +75,8 @@ export class ExternalTasksService {
     private readonly jiraToken: JiraTokenService,
     private readonly gatewayMemory: GatewayMemoryClient,
     private readonly autoAssignService: AutoAssignService,
+    private readonly contextPublisher: ContextPublisherService,
   ) {}
-
-  private async runDbReadWithTransientRetry<T>(
-    operationName: string,
-    operation: () => Promise<T>,
-  ): Promise<T> {
-    try {
-      return await operation();
-    } catch (error) {
-      if (!this.isTransientDbConnectionError(error)) {
-        throw error;
-      }
-
-      this.logger.warn(
-        `Transient database connection failure during ${operationName}; retrying once: ${this.getErrorMessage(error)}`,
-      );
-      await this.delay(ExternalTasksService.DB_READ_RETRY_DELAY_MS);
-      return operation();
-    }
-  }
-
-  private isTransientDbConnectionError(error: unknown): boolean {
-    const visited = new Set<unknown>();
-    let current: unknown = error;
-
-    while (current && typeof current === 'object' && !visited.has(current)) {
-      visited.add(current);
-      const candidate = current as {
-        code?: unknown;
-        errno?: unknown;
-        message?: unknown;
-        cause?: unknown;
-      };
-      const code = typeof candidate.code === 'string' ? candidate.code : undefined;
-      const errno = typeof candidate.errno === 'string' ? candidate.errno : undefined;
-      const message = typeof candidate.message === 'string' ? candidate.message : '';
-
-      if (
-        code === 'ECONNRESET' ||
-        code === 'ETIMEDOUT' ||
-        code === '57P01' ||
-        code === '57P02' ||
-        code === '57P03' ||
-        code === '08003' ||
-        code === '08006' ||
-        errno === 'ECONNRESET' ||
-        errno === 'ETIMEDOUT' ||
-        /connection terminated unexpectedly/i.test(message) ||
-        /terminating connection/i.test(message) ||
-        /connection reset/i.test(message)
-      ) {
-        return true;
-      }
-
-      current = candidate.cause;
-    }
-
-    return false;
-  }
-
-  private getErrorMessage(error: unknown): string {
-    return error instanceof Error ? `${error.name}: ${error.message}` : String(error);
-  }
-
-  private async delay(ms: number): Promise<void> {
-    await new Promise((resolve) => setTimeout(resolve, ms));
-  }
 
   /** Decrypt token, validate expiry, and create an initialized provider */
   private async getProviderForConnection(
@@ -301,17 +254,23 @@ export class ExternalTasksService {
     organizationId: string,
     providerType: TaskProviderType,
   ): Promise<TaskProviderConnection | null> {
-    const [connection] = await this.runDbReadWithTransientRetry('get provider connection', () =>
-      this.drizzle.db
-        .select()
-        .from(taskProviderConnections)
-        .where(
-          and(
-            eq(taskProviderConnections.organizationId, organizationId),
-            eq(taskProviderConnections.providerType, providerType),
-          ),
-        )
-        .limit(1),
+    const [connection] = await runDbWithTransientRetry(
+      'get provider connection',
+      () =>
+        this.drizzle.db
+          .select()
+          .from(taskProviderConnections)
+          .where(
+            and(
+              eq(taskProviderConnections.organizationId, organizationId),
+              eq(taskProviderConnections.providerType, providerType),
+            ),
+          )
+          .limit(1),
+      {
+        logger: this.logger,
+        throwServiceUnavailableOnPersistentFailure: false,
+      },
     );
 
     return connection ?? null;
@@ -323,9 +282,38 @@ export class ExternalTasksService {
   async getSyncStatus(
     organizationId: string,
     providerType: TaskProviderType = 'LINEAR' as TaskProviderType,
-  ): Promise<{ inProgress: boolean }> {
+  ): Promise<ExternalTaskSyncStatus> {
     const connection = await this.getConnection(organizationId, providerType);
-    return { inProgress: connection?.syncInProgress ?? false };
+    if (!connection) {
+      return disconnectedExternalTaskSyncStatus(providerType);
+    }
+
+    return mapConnectionToExternalTaskSyncStatus(connection);
+  }
+
+  private truncateSyncError(message: string): string {
+    return message.length > SYNC_ERROR_MAX_LENGTH
+      ? `${message.slice(0, SYNC_ERROR_MAX_LENGTH)}...`
+      : message;
+  }
+
+  private async recordSyncSuccess(connectionId: string): Promise<void> {
+    const now = new Date();
+    await this.drizzle.db
+      .update(taskProviderConnections)
+      .set({
+        lastFullSyncAt: now,
+        lastSyncSucceededAt: now,
+        lastSyncError: null,
+      })
+      .where(eq(taskProviderConnections.id, connectionId));
+  }
+
+  private async recordSyncFailure(connectionId: string, message: string): Promise<void> {
+    await this.drizzle.db
+      .update(taskProviderConnections)
+      .set({ lastSyncError: this.truncateSyncError(message) })
+      .where(eq(taskProviderConnections.id, connectionId));
   }
 
   /**
@@ -336,6 +324,7 @@ export class ExternalTasksService {
     options?: {
       providerType?: TaskProviderType;
       status?: NormalizedTaskStatus;
+      excludeCompleted?: boolean;
       limit?: number;
       offset?: number;
     },
@@ -348,27 +337,41 @@ export class ExternalTasksService {
 
     if (options?.status) {
       conditions.push(eq(externalTasks.status, options.status));
+    } else if (options?.excludeCompleted) {
+      conditions.push(notInArray(externalTasks.status, ['DONE', 'CANCELLED']));
     }
+
+    const limit = Math.min(
+      options?.limit ?? EXTERNAL_TASK_LIST_DEFAULT_LIMIT,
+      EXTERNAL_TASK_LIST_MAX_LIMIT,
+    );
+    const offset = options?.offset ?? 0;
 
     try {
       const whereClause = and(...conditions);
-      const { tasks, countResult } = await this.runDbReadWithTransientRetry('list external tasks', () =>
-        this.drizzle.db.transaction(async (tx) => {
-          const tasks = await tx
-            .select()
-            .from(externalTasks)
-            .where(whereClause)
-            .orderBy(sql`${externalTasks.externalUpdatedAt} DESC NULLS LAST`)
-            .limit(options?.limit ?? 50)
-            .offset(options?.offset ?? 0);
+      const { tasks, countResult } = await runDbWithTransientRetry(
+        'list external tasks',
+        () =>
+          this.drizzle.db.transaction(async (tx) => {
+            const tasks = await tx
+              .select()
+              .from(externalTasks)
+              .where(whereClause)
+              .orderBy(sql`${externalTasks.externalUpdatedAt} DESC NULLS LAST`)
+              .limit(limit)
+              .offset(offset);
 
-          const [countResult] = await tx
-            .select({ count: sql<number>`count(*)::int` })
-            .from(externalTasks)
-            .where(whereClause);
+            const [countResult] = await tx
+              .select({ count: sql<number>`count(*)::int` })
+              .from(externalTasks)
+              .where(whereClause);
 
-          return { tasks, countResult };
-        }),
+            return { tasks, countResult };
+          }),
+        {
+          logger: this.logger,
+          throwServiceUnavailableOnPersistentFailure: false,
+        },
       );
 
       return { tasks, total: countResult?.count ?? 0 };
@@ -439,6 +442,16 @@ export class ExternalTasksService {
       throw new NotFoundException(`No ${providerType} connection found`);
     }
 
+    if (!connection.syncEnabled) {
+      const message = 'Sync disabled for this connection. Reconnect the integration.';
+      return {
+        created: 0,
+        updated: 0,
+        deleted: 0,
+        errors: [message],
+      };
+    }
+
     const provider =
       providerType === ('LINEAR' as TaskProviderType)
         ? null
@@ -466,19 +479,13 @@ export class ExternalTasksService {
               )
             : await provider!.getTasksSince(since, options?.projectId);
       } else {
-        const listOptions: ListTasksOptions = {
-          projectId: options?.projectId ?? connection.defaultProjectId ?? undefined,
-          limit: 100,
-        };
-        const response =
-          providerType === ('LINEAR' as TaskProviderType)
-            ? await this.runLinearOperationWithTokenPolicy(
-                organizationId,
-                connection,
-                (resolvedProvider) => resolvedProvider.listTasks(listOptions),
-              )
-            : await provider!.listTasks(listOptions);
-        tasks = response.items;
+        tasks = await this.fetchAllTasksForFullSync(
+          organizationId,
+          providerType,
+          connection,
+          provider,
+          options?.projectId,
+        );
       }
 
       this.logger.log(`Fetched ${tasks.length} tasks from ${providerType}`);
@@ -500,6 +507,8 @@ export class ExternalTasksService {
                 assigneeName: task.assigneeName,
                 assigneeAvatarUrl: task.assigneeAvatarUrl,
                 dueDate: task.dueDate,
+                projectId: task.projectId ?? null,
+                projectName: task.projectName ?? null,
                 externalUpdatedAt: task.externalUpdatedAt,
                 lastSyncedAt: new Date(),
                 syncVersion: existing.syncVersion + 1,
@@ -508,7 +517,7 @@ export class ExternalTasksService {
               .where(eq(externalTasks.id, existing.id));
             result.updated++;
           } else {
-            await this.drizzle.db.insert(externalTasks).values({
+            const [created] = await this.drizzle.db.insert(externalTasks).values({
               providerType,
               connectionId: connection.id,
               externalId: task.externalId,
@@ -522,12 +531,22 @@ export class ExternalTasksService {
               assigneeName: task.assigneeName,
               assigneeAvatarUrl: task.assigneeAvatarUrl,
               dueDate: task.dueDate,
+              projectId: task.projectId ?? null,
+              projectName: task.projectName ?? null,
               externalCreatedAt: task.externalCreatedAt,
               externalUpdatedAt: task.externalUpdatedAt,
               lastSyncedAt: new Date(),
               providerMetadata: task.providerMetadata,
               organizationId,
-            });
+            }).returning();
+            if (created) {
+              void this.publishTaskBlockerSignal(organizationId, created.id, null, task).catch(
+                (err) =>
+                  this.logger.warn(
+                    `Failed to publish blocker signal for ${task.externalKey}: ${err instanceof Error ? err.message : String(err)}`,
+                  ),
+              );
+            }
             result.created++;
           }
         } catch (error) {
@@ -536,20 +555,120 @@ export class ExternalTasksService {
         }
       }
 
-      // Update last sync timestamp
-      await this.drizzle.db
-        .update(taskProviderConnections)
-        .set({ lastFullSyncAt: new Date() })
-        .where(eq(taskProviderConnections.id, connection.id));
-
-      this.logger.log(`Sync complete: ${result.created} created, ${result.updated} updated`);
+      if (shouldPersistSyncSuccess(result.errors)) {
+        await this.recordSyncSuccess(connection.id);
+        this.logger.log(`Sync complete: ${result.created} created, ${result.updated} updated`);
+      } else {
+        const summary = summarizeSyncErrors(result.errors);
+        await this.recordSyncFailure(connection.id, summary);
+        this.logger.warn(summary);
+      }
     } catch (error) {
       const msg = error instanceof Error ? error.message : 'Unknown error';
       result.errors.push(`Sync failed: ${msg}`);
       this.logger.error(`Sync failed: ${msg}`);
+      await this.recordSyncFailure(connection.id, msg);
     }
 
     return result;
+  }
+
+  private async fetchAllTasksForFullSync(
+    organizationId: string,
+    providerType: TaskProviderType,
+    connection: TaskProviderConnection,
+    provider: TaskProvider | null,
+    projectId?: string,
+  ): Promise<NormalizedTask[]> {
+    const pageSize = 100;
+    const maxPages = 500;
+
+    const listAllForProject = async (
+      resolvedProvider: TaskProvider,
+      teamProjectId?: string,
+    ): Promise<NormalizedTask[]> => {
+      const collected: NormalizedTask[] = [];
+      let cursor: string | undefined;
+      let hasMore = true;
+      let pages = 0;
+
+      while (hasMore) {
+        if (pages >= maxPages) {
+          this.logger.warn(
+            `Full sync pagination cap (${maxPages} pages) reached for project ${teamProjectId ?? 'all'}; stopping with ${collected.length} tasks. Possible non-advancing cursor or oversized workspace.`,
+          );
+          break;
+        }
+        const response = await resolvedProvider.listTasks({
+          projectId: teamProjectId,
+          limit: pageSize,
+          cursor,
+        });
+        collected.push(...response.items);
+        hasMore = response.hasMore;
+        cursor = response.cursor;
+        pages++;
+      }
+
+      return collected;
+    };
+
+    const listAllProjects = async (resolvedProvider: TaskProvider): Promise<NormalizedTask[]> => {
+      if (projectId) {
+        return listAllForProject(resolvedProvider, projectId);
+      }
+
+      const projects = await resolvedProvider.getProjects();
+      const allTasks: NormalizedTask[] = [];
+      for (const team of projects) {
+        const teamTasks = await listAllForProject(resolvedProvider, team.externalId);
+        allTasks.push(...teamTasks);
+      }
+      return allTasks;
+    };
+
+    if (providerType === ('LINEAR' as TaskProviderType)) {
+      return this.runLinearOperationWithTokenPolicy(organizationId, connection, listAllProjects);
+    }
+
+    if (!provider) {
+      throw new NotFoundException(`No ${providerType} provider`);
+    }
+
+    return listAllProjects(provider);
+  }
+
+  private async publishTaskBlockerSignal(
+    organizationId: string,
+    taskId: string,
+    previous: {
+      externalKey: string;
+      title: string;
+      description?: string | null;
+      status: string;
+    } | null,
+    task: {
+      externalKey: string;
+      title: string;
+      description?: string | null;
+      status: string;
+      priority: string;
+    },
+  ): Promise<void> {
+    if (!shouldPublishBlockerTransition(previous, task)) return;
+
+    const severity = task.priority === 'URGENT' ? 'urgent' : task.priority === 'HIGH' ? 'high' : 'medium';
+    const evidenceSnippet = `${task.externalKey}: ${task.title}`.slice(0, 220);
+    await this.contextPublisher.publishBlockerSignal({
+      id: `task_blocker_${taskId}`,
+      organizationId,
+      title: `Blocked task: ${task.externalKey}`,
+      description: evidenceSnippet,
+      severity,
+      sourceType: 'task',
+      sourceId: taskId,
+      evidenceSnippet,
+    });
   }
 
   /**
@@ -637,6 +756,8 @@ export class ExternalTasksService {
         assigneeName: created.assigneeName,
         assigneeAvatarUrl: created.assigneeAvatarUrl,
         dueDate: created.dueDate,
+        projectId: created.projectId ?? null,
+        projectName: created.projectName ?? null,
         externalCreatedAt: created.externalCreatedAt,
         externalUpdatedAt: created.externalUpdatedAt,
         lastSyncedAt: new Date(),

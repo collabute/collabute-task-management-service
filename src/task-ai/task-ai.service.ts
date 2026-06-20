@@ -16,6 +16,7 @@ import {
   type TrustOutcome,
 } from '../common/clients/gateway-memory.client';
 import { McpToolBridgeClient } from '../common/clients/mcp-tool-bridge.client';
+import { DEFAULT_MODEL } from '../common/constants';
 import type {
   TaskContext,
   TaskInsightResponse,
@@ -35,7 +36,6 @@ import type {
   TaskProviderType,
 } from '../providers/types';
 
-const DEFAULT_MODEL = 'openai/gpt-5.4-mini';
 const MAX_COMMENTS = 10;
 const MAX_HISTORY = 20;
 const STALE_THRESHOLD_MS = 7 * 24 * 60 * 60 * 1000; // 7 days

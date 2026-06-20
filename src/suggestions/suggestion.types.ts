@@ -31,6 +31,7 @@ export interface LinearTeamMember {
 
 // Transcript segment with timing for context enrichment
 export interface TranscriptSegment {
+  id?: string;
   text: string;
   startTime: number; // seconds from meeting start
   endTime?: number;
@@ -151,6 +152,19 @@ export interface ModifySuggestionInput {
   prompt: string;
 }
 
+export interface AssigneeNotInLinearClarification {
+  type: 'assignee_not_in_linear';
+  requestedName: string;
+  message: string;
+}
+
+export type ModifySuggestionResult =
+  | { suggestion: SuggestionWithDetails; clarification?: undefined }
+  | {
+      suggestion: SuggestionWithDetails;
+      clarification: AssigneeNotInLinearClarification;
+    };
+
 export interface ListSuggestionsInput {
   organizationId: string;
   userId?: string;
@@ -170,6 +184,9 @@ export interface SuggestionWithDetails {
   sourceType: string;
   sourceMeetingId: string | null;
   sourceContext: string | null;
+  sourceSegmentId: string | null;
+  sourceStartTime: number | null;
+  sourceEndTime: number | null;
   suggestedTitle: string | null;
   suggestedDescription: string | null;
   suggestedPriority: NormalizedTaskPriority | null;

@@ -50,6 +50,9 @@ export const taskSuggestions = pgTable(
     sourceType: text('source_type').notNull(), // 'meeting', 'calendar', 'manual'
     sourceMeetingId: text('source_meeting_id'),
     sourceContext: text('source_context'), // Relevant transcript snippet
+    sourceSegmentId: text('source_segment_id'),
+    sourceStartTime: real('source_start_time'),
+    sourceEndTime: real('source_end_time'),
 
     // The suggestion content
     title: text('title').notNull(), // Human-readable summary

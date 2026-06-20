@@ -1,27 +1,29 @@
-FROM oven/bun:1-alpine AS builder
+# Build stage
+FROM node:22-alpine AS builder
+
+RUN corepack enable
 
 WORKDIR /app
 
-COPY package.json bun.lock* ./
+COPY package.json pnpm-lock.yaml ./
 
-# Install all dependencies (including dev for building)
-RUN bun install
+RUN pnpm install --frozen-lockfile
 
 COPY . .
 
-RUN bun run build
+RUN pnpm run build
 
-FROM oven/bun:1-alpine AS runner
+# Production stage
+FROM node:22-alpine AS runner
 
 WORKDIR /app
 
-COPY --from=builder /app/package.json ./
-COPY --from=builder /app/bun.lock ./
-COPY --from=builder /app/dist ./dist
-COPY --from=builder /app/node_modules ./node_modules
-
 ENV NODE_ENV=production
+
+COPY package.json pnpm-lock.yaml ./
+COPY --from=builder /app/node_modules ./node_modules
+COPY --from=builder /app/dist ./dist
 
 EXPOSE 3004
 
-CMD ["bun", "run", "dist/src/main.js"]
+CMD ["node", "dist/src/main.js"]

@@ -350,14 +350,21 @@ export class SuggestionsController {
       throw new BadRequestException('Prompt is required');
     }
 
-    const suggestion = await this.modifierService.modify({
+    const result = await this.modifierService.modify({
       suggestionId: id,
       userId,
       organizationId,
       prompt: body.prompt,
     });
 
-    return { suggestion };
+    if (result.clarification) {
+      return {
+        suggestion: result.suggestion,
+        clarification: result.clarification,
+      };
+    }
+
+    return { suggestion: result.suggestion };
   }
 
   private async createSuggestionInboxNotification(
