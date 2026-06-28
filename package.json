@@ -85,7 +85,9 @@
     "overrides": {
       "lodash": "4.18.1",
       "path-to-regexp": "8.4.2",
-      "protobufjs": "7.5.6"
+      "protobufjs": "7.6.1",
+      "form-data": "^4.0.6",
+      "multer": "^2.2.0"
     }
   },
   "jest": {
