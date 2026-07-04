@@ -16,6 +16,7 @@ import {
   type TrustOutcome,
 } from '../common/clients/gateway-memory.client';
 import { McpToolBridgeClient } from '../common/clients/mcp-tool-bridge.client';
+import { WebSearchClient } from '../common/clients/web-search.client';
 import { DEFAULT_MODEL } from '../common/constants';
 import type {
   TaskContext,
@@ -105,6 +106,7 @@ export class TaskAiService {
     private readonly redis: RedisService,
     private readonly gatewayMemory: GatewayMemoryClient,
     private readonly mcpToolBridge: McpToolBridgeClient,
+    private readonly webSearchClient: WebSearchClient,
   ) {}
 
   // ══════════════════════════════════════════════════════════════
@@ -688,6 +690,8 @@ export class TaskAiService {
       }),
 
       ...this.mcpToolBridge.buildNotionTools(userContext),
+
+      ...this.webSearchClient.buildWebSearchTools(),
     };
   }
 
@@ -1871,6 +1875,7 @@ export class TaskAiService {
       'Lead with the answer or recommendation.',
       'Do not mention confidence scores, hidden tools, memory systems, or internal reasoning unless explicitly asked.',
       'Use fetchWorkspaceContext first when workspace memory can help, then use PostHog tools only for live analytics, dashboard, error, web analytics, or LLM cost evidence.',
+      'When available, use webSearch/fetchWebPage for current external information (news, docs, library versions, prices) — never for questions about the user\'s own tasks, projects, or teammates.',
       '',
       '## Task Mutation Rules',
       '- Use prepareCreateTask, prepareBulkCreateTasks, prepareUpdateTask, or prepareAssignTask to propose changes. These return a preview — they do NOT execute.',
@@ -2098,6 +2103,7 @@ export class TaskAiService {
       'Lead with the answer or recommendation.',
       'Do not mention confidence scores, hidden tools, or internal reasoning unless explicitly asked.',
       'Use fetchWorkspaceContext first when workspace memory can help, then use PostHog tools only for live analytics, dashboard, error, web analytics, or LLM cost evidence.',
+      'When available, use webSearch/fetchWebPage for current external information (news, docs, library versions, prices) — never for questions about the user\'s own tasks, projects, or teammates.',
       `Current time: ${new Date().toISOString()}.`,
       '',
       '## Task Mutation Rules',
