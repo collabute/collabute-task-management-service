@@ -6,7 +6,7 @@ import {
   Logger,
   NotFoundException,
 } from '@nestjs/common';
-import { eq, and, desc, sql, gte, or, isNotNull, notInArray } from 'drizzle-orm';
+import { eq, and, desc, sql, gte, lte, or, isNotNull, isNull, notInArray } from 'drizzle-orm';
 import { DrizzleService } from '../database';
 import {
   externalTasks,
@@ -54,6 +54,11 @@ export interface SyncResult {
 }
 
 export type { ExternalTaskSyncStatus } from './external-task-sync-status.util';
+
+export interface TaskReminderCandidate {
+  task: ExternalTask;
+  userId: string;
+}
 
 export const EXTERNAL_TASK_LIST_DEFAULT_LIMIT = 100;
 export const EXTERNAL_TASK_LIST_MAX_LIMIT = 200;
@@ -1090,6 +1095,83 @@ export class ExternalTasksService {
       );
       throw new InternalServerErrorException('Failed to retrieve overdue tasks');
     }
+  }
+
+  /**
+   * Get tasks whose due date falls within the next `thresholdHours` hours,
+   * that haven't already had a due-soon reminder sent, joined to the
+   * Collabute user (via providerUserMappings) who should be notified.
+   *
+   * `assigneeUserId`/`assigneeExternalId` alone can't resolve a real
+   * Collabute userId (assigneeUserId is never written), so this joins
+   * through providerUserMappings on connectionId + providerUserId. The
+   * innerJoin naturally excludes any task whose assignee has no mapping row.
+   */
+  async getTasksNeedingDueSoonReminder(thresholdHours: number): Promise<TaskReminderCandidate[]> {
+    const now = new Date();
+    const threshold = new Date(now.getTime() + thresholdHours * 60 * 60 * 1000);
+
+    return this.drizzle.db
+      .select({ task: externalTasks, userId: providerUserMappings.userId })
+      .from(externalTasks)
+      .innerJoin(
+        providerUserMappings,
+        and(
+          eq(providerUserMappings.connectionId, externalTasks.connectionId),
+          eq(providerUserMappings.providerUserId, externalTasks.assigneeExternalId),
+        ),
+      )
+      .where(
+        and(
+          isNotNull(externalTasks.dueDate),
+          gte(externalTasks.dueDate, now),
+          lte(externalTasks.dueDate, threshold),
+          notInArray(externalTasks.status, ['DONE', 'CANCELLED']),
+          isNull(externalTasks.dueSoonReminderSentAt),
+        ),
+      );
+  }
+
+  /**
+   * Get tasks whose due date is in the past, that haven't already had an
+   * overdue reminder sent, joined to the Collabute user who should be
+   * notified. Same connectionId+providerUserId join/exclusion as above.
+   */
+  async getTasksNeedingOverdueReminder(): Promise<TaskReminderCandidate[]> {
+    return this.drizzle.db
+      .select({ task: externalTasks, userId: providerUserMappings.userId })
+      .from(externalTasks)
+      .innerJoin(
+        providerUserMappings,
+        and(
+          eq(providerUserMappings.connectionId, externalTasks.connectionId),
+          eq(providerUserMappings.providerUserId, externalTasks.assigneeExternalId),
+        ),
+      )
+      .where(
+        and(
+          isNotNull(externalTasks.dueDate),
+          sql`${externalTasks.dueDate} < NOW()`,
+          notInArray(externalTasks.status, ['DONE', 'CANCELLED']),
+          isNull(externalTasks.overdueReminderSentAt),
+        ),
+      );
+  }
+
+  /** Mark a task's due-soon reminder as sent (dedupe guard for the reminder cron). */
+  async markDueSoonReminderSent(taskId: string): Promise<void> {
+    await this.drizzle.db
+      .update(externalTasks)
+      .set({ dueSoonReminderSentAt: new Date() })
+      .where(eq(externalTasks.id, taskId));
+  }
+
+  /** Mark a task's overdue reminder as sent (dedupe guard for the reminder cron). */
+  async markOverdueReminderSent(taskId: string): Promise<void> {
+    await this.drizzle.db
+      .update(externalTasks)
+      .set({ overdueReminderSentAt: new Date() })
+      .where(eq(externalTasks.id, taskId));
   }
 
   /**
