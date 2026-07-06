@@ -5,6 +5,18 @@ jest.mock('@paralleldrive/cuid2', () => ({
   isCuid: () => true,
 }));
 
+// Wrap (not replace) the real `gte`/`lt` operators so tests can observe the
+// exact Date bounds the service computes, without touching their real
+// behavior (only `this.drizzle.db` itself is mocked elsewhere in this file).
+jest.mock('drizzle-orm', () => {
+  const actual = jest.requireActual('drizzle-orm');
+  return {
+    ...actual,
+    gte: jest.fn(actual.gte),
+    lt: jest.fn(actual.lt),
+  };
+});
+
 import {
   disconnectedExternalTaskSyncStatus,
   mapConnectionToExternalTaskSyncStatus,
@@ -12,6 +24,7 @@ import {
 } from './external-task-sync-status.util';
 import { ExternalTasksService } from './external-tasks.service';
 import { externalTasks, providerUserMappings } from '../database/schema';
+import * as drizzleOrm from 'drizzle-orm';
 
 describe('ExternalTasksService sync status mapping', () => {
   const mockConnection = {
@@ -47,7 +60,8 @@ describe('ExternalTasksService sync status mapping', () => {
 });
 
 function createDbMock() {
-  const selectWhere = jest.fn();
+  const selectLimit = jest.fn();
+  const selectWhere = jest.fn(() => ({ limit: selectLimit }));
   const selectInnerJoin = jest.fn(() => ({ where: selectWhere }));
   const selectFrom = jest.fn(() => ({ innerJoin: selectInnerJoin }));
   const select = jest.fn(() => ({ from: selectFrom }));
@@ -58,7 +72,16 @@ function createDbMock() {
 
   return {
     db: { select, update },
-    mocks: { select, selectFrom, selectInnerJoin, selectWhere, update, updateSet, updateWhere },
+    mocks: {
+      select,
+      selectFrom,
+      selectInnerJoin,
+      selectWhere,
+      selectLimit,
+      update,
+      updateSet,
+      updateWhere,
+    },
   };
 }
 
@@ -112,7 +135,7 @@ describe('ExternalTasksService reminder queries', () => {
       const drizzle = createDbMock();
       const service = createService(drizzle);
       const task = createExternalTask();
-      drizzle.mocks.selectWhere.mockResolvedValue([{ task, userId: 'user_1' }]);
+      drizzle.mocks.selectLimit.mockResolvedValue([{ task, userId: 'user_1' }]);
 
       const result = await service.getTasksNeedingDueSoonReminder(24);
 
@@ -127,6 +150,19 @@ describe('ExternalTasksService reminder queries', () => {
         expect.anything(),
       );
       expect(drizzle.mocks.selectWhere).toHaveBeenCalledWith(expect.anything());
+      // Default limit (matches getOverdueTasks-style `limit ?? 20` pattern,
+      // here defaulted to 50) caps the per-run result set.
+      expect(drizzle.mocks.selectLimit).toHaveBeenCalledWith(50);
+    });
+
+    it('applies a caller-supplied limit', async () => {
+      const drizzle = createDbMock();
+      const service = createService(drizzle);
+      drizzle.mocks.selectLimit.mockResolvedValue([]);
+
+      await service.getTasksNeedingDueSoonReminder(24, 5);
+
+      expect(drizzle.mocks.selectLimit).toHaveBeenCalledWith(5);
     });
 
     it('excludes a task whose assigneeExternalId has no matching providerUserMappings row', async () => {
@@ -135,7 +171,7 @@ describe('ExternalTasksService reminder queries', () => {
       // Simulates what Postgres would do: the INNER JOIN drops any external_tasks
       // row that has no matching provider_user_mappings row, so the unmatched
       // task never appears in the resolved rows in the first place.
-      drizzle.mocks.selectWhere.mockResolvedValue([]);
+      drizzle.mocks.selectLimit.mockResolvedValue([]);
 
       const result = await service.getTasksNeedingDueSoonReminder(24);
 
@@ -152,9 +188,9 @@ describe('ExternalTasksService reminder queries', () => {
       const drizzle = createDbMock();
       const service = createService(drizzle);
       const task = createExternalTask({
-        dueDate: new Date('2026-01-01T00:00:00.000Z'),
+        dueDate: new Date('2026-06-20T00:00:00.000Z'),
       });
-      drizzle.mocks.selectWhere.mockResolvedValue([{ task, userId: 'user_2' }]);
+      drizzle.mocks.selectLimit.mockResolvedValue([{ task, userId: 'user_2' }]);
 
       const result = await service.getTasksNeedingOverdueReminder();
 
@@ -167,17 +203,64 @@ describe('ExternalTasksService reminder queries', () => {
         providerUserMappings,
         expect.anything(),
       );
+      // Default limit caps the per-run result set (unbounded fan-out guard).
+      expect(drizzle.mocks.selectLimit).toHaveBeenCalledWith(50);
+    });
+
+    it('applies a caller-supplied limit', async () => {
+      const drizzle = createDbMock();
+      const service = createService(drizzle);
+      drizzle.mocks.selectLimit.mockResolvedValue([]);
+
+      await service.getTasksNeedingOverdueReminder(5);
+
+      expect(drizzle.mocks.selectLimit).toHaveBeenCalledWith(5);
     });
 
     it('excludes a task whose assigneeExternalId has no matching providerUserMappings row', async () => {
       const drizzle = createDbMock();
       const service = createService(drizzle);
-      drizzle.mocks.selectWhere.mockResolvedValue([]);
+      drizzle.mocks.selectLimit.mockResolvedValue([]);
 
       const result = await service.getTasksNeedingOverdueReminder();
 
       expect(result).toEqual([]);
       expect(drizzle.mocks.selectInnerJoin).toHaveBeenCalledTimes(1);
+    });
+
+    it('bounds the query to the last 30 days (excludes tasks overdue longer than that)', async () => {
+      // The mocked db chain can't tell us what Postgres would actually filter,
+      // so instead of asserting on the resolved rows, spy on the real
+      // drizzle-orm `gte`/`lt` operators (not mocked -- only `this.drizzle.db`
+      // is) to capture the actual Date bounds the service computes, and
+      // confirm they express a 30-day lookback window ending at "now". This
+      // is what actually guards against the backlog-blast scenario: a task
+      // overdue by 31+ days must fall outside [lookbackFloor, now).
+      jest.useFakeTimers().setSystemTime(new Date('2026-07-06T12:00:00.000Z'));
+      const gteSpy = drizzleOrm.gte as jest.Mock;
+      const ltSpy = drizzleOrm.lt as jest.Mock;
+      gteSpy.mockClear();
+      ltSpy.mockClear();
+      try {
+        const drizzle = createDbMock();
+        const service = createService(drizzle);
+        drizzle.mocks.selectLimit.mockResolvedValue([]);
+
+        await service.getTasksNeedingOverdueReminder();
+
+        const now = new Date('2026-07-06T12:00:00.000Z');
+        const expectedFloor = new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000);
+
+        expect(ltSpy).toHaveBeenCalledWith(externalTasks.dueDate, now);
+        expect(gteSpy).toHaveBeenCalledWith(externalTasks.dueDate, expectedFloor);
+
+        // A task overdue by 31 days sits before expectedFloor -- outside the
+        // window the service just asked the DB to enforce.
+        const overdueBy31Days = new Date(now.getTime() - 31 * 24 * 60 * 60 * 1000);
+        expect(overdueBy31Days.getTime()).toBeLessThan(expectedFloor.getTime());
+      } finally {
+        jest.useRealTimers();
+      }
     });
   });
 
