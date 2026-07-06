@@ -13,7 +13,9 @@ export interface CreateNotificationInput {
     | 'MEETING_COMPLETED'
     | 'TRANSCRIPT_READY'
     | 'SYNC_COMPLETED'
-    | 'TASK_COMMENTED';
+    | 'TASK_COMMENTED'
+    | 'TASK_DUE_SOON'
+    | 'TASK_OVERDUE';
   title: string;
   description?: string;
   sourceType?: 'MEETING' | 'SUGGESTION' | 'EXTERNAL_TASK' | 'SYSTEM';
