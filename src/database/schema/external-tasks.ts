@@ -33,6 +33,8 @@ export const externalTasks = pgTable(
     reporterExternalId: text('reporter_external_id'),
 
     dueDate: timestamp('due_date', { withTimezone: true }),
+    dueSoonReminderSentAt: timestamp('due_soon_reminder_sent_at', { withTimezone: true }),
+    overdueReminderSentAt: timestamp('overdue_reminder_sent_at', { withTimezone: true }),
 
     projectId: text('project_id'),
     projectName: text('project_name'),
