@@ -344,6 +344,13 @@ export class WebhookService {
     });
 
     this.logger.log(`Cached comment on ${task.externalKey}`);
+    void this.createTaskCommentedNotification(connection, {
+      providerName: 'Linear',
+      externalId: task.externalId,
+      externalKey: task.externalKey,
+      title: task.title,
+      actionUrl: task.externalUrl,
+    });
   }
 
   private async handleCommentUpdated(commentData: Record<string, unknown>): Promise<void> {
@@ -701,6 +708,39 @@ export class WebhookService {
     }
   }
 
+  private async createTaskCommentedNotification(
+    connection: ConnectionRecord,
+    input: {
+      providerName: string;
+      externalId: string;
+      externalKey: string;
+      title: string;
+      actionUrl: string;
+    },
+  ): Promise<void> {
+    if (!connection.installerUserId || !this.inboxClient.isAvailable()) return;
+
+    try {
+      await this.inboxClient.createAndEmitNotification({
+        userId: connection.installerUserId,
+        organizationId: connection.organizationId,
+        category: 'TICKET_UPDATE',
+        type: 'TASK_COMMENTED',
+        title: `New comment on ${input.externalKey}`,
+        description: `${input.providerName}: ${input.title}`,
+        sourceType: 'EXTERNAL_TASK',
+        sourceId: input.externalId,
+        actionUrl: input.actionUrl,
+        metadata: {
+          providerName: input.providerName,
+          externalKey: input.externalKey,
+        },
+      });
+    } catch (error) {
+      this.logger.warn('Failed to create task-commented inbox notification', error);
+    }
+  }
+
   private async handleJiraIssueDeleted(
     connection: ConnectionRecord,
     externalId: string,
@@ -747,6 +787,13 @@ export class WebhookService {
       });
 
       this.logger.log(`Cached Jira comment on ${task.externalKey}`);
+      void this.createTaskCommentedNotification(connection, {
+        providerName: 'Jira',
+        externalId: task.externalId,
+        externalKey: task.externalKey,
+        title: task.title,
+        actionUrl: task.externalUrl,
+      });
     } else if (event === 'comment_updated') {
       await this.drizzle.db
         .update(externalTaskComments)
