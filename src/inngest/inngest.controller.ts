@@ -7,6 +7,7 @@ import { createInngestFunctions } from './functions';
 import { ExternalTasksService } from '../external-tasks/external-tasks.service';
 import { DrizzleService } from '../database';
 import { InngestService } from './inngest.service';
+import { InboxClient } from '../common/clients/inbox.client';
 
 @Controller('inngest')
 export class InngestController implements OnModuleInit {
@@ -17,6 +18,7 @@ export class InngestController implements OnModuleInit {
     private readonly externalTasksService: ExternalTasksService,
     private readonly drizzle: DrizzleService,
     private readonly inngestService: InngestService,
+    private readonly inboxClient: InboxClient,
   ) {}
 
   onModuleInit() {
@@ -24,6 +26,7 @@ export class InngestController implements OnModuleInit {
       externalTasksService: this.externalTasksService,
       drizzle: this.drizzle,
       inngestService: this.inngestService,
+      inboxClient: this.inboxClient,
     });
 
     this.handler = serve({

@@ -6,7 +6,7 @@ import {
   Logger,
   NotFoundException,
 } from '@nestjs/common';
-import { eq, and, desc, sql, gte, or, isNotNull, notInArray } from 'drizzle-orm';
+import { eq, and, desc, sql, gte, lte, lt, or, isNotNull, isNull, notInArray } from 'drizzle-orm';
 import { DrizzleService } from '../database';
 import {
   externalTasks,
@@ -55,10 +55,28 @@ export interface SyncResult {
 
 export type { ExternalTaskSyncStatus } from './external-task-sync-status.util';
 
+export interface TaskReminderCandidate {
+  task: ExternalTask;
+  userId: string;
+}
+
 export const EXTERNAL_TASK_LIST_DEFAULT_LIMIT = 100;
 export const EXTERNAL_TASK_LIST_MAX_LIMIT = 200;
 
 const SYNC_ERROR_MAX_LENGTH = 500;
+
+/**
+ * Overdue reminders only consider tasks that went overdue within this many
+ * days. Without a floor, the first cron run after `overdueReminderSentAt`
+ * was introduced would treat every historically-overdue task across every
+ * org as "needs a reminder" and blast a backlog of emails at once. Tasks
+ * overdue longer than this are treated as already-stale/abandoned and are
+ * deliberately excluded, not a precision bug to fix further.
+ */
+const OVERDUE_LOOKBACK_DAYS = 30;
+
+/** Default cap on rows returned per reminder-query run (see REMINDER queries below). */
+const REMINDER_QUERY_DEFAULT_LIMIT = 50;
 
 import type { LinearTokenSource } from '../common';
 import { JiraTokenService } from '../common';
@@ -1090,6 +1108,100 @@ export class ExternalTasksService {
       );
       throw new InternalServerErrorException('Failed to retrieve overdue tasks');
     }
+  }
+
+  /**
+   * Get tasks whose due date falls within the next `thresholdHours` hours,
+   * that haven't already had a due-soon reminder sent, joined to the
+   * Collabute user (via providerUserMappings) who should be notified.
+   *
+   * `assigneeUserId`/`assigneeExternalId` alone can't resolve a real
+   * Collabute userId (assigneeUserId is never written), so this joins
+   * through providerUserMappings on connectionId + providerUserId. The
+   * innerJoin naturally excludes any task whose assignee has no mapping row.
+   */
+  async getTasksNeedingDueSoonReminder(
+    thresholdHours: number,
+    limit: number = REMINDER_QUERY_DEFAULT_LIMIT,
+  ): Promise<TaskReminderCandidate[]> {
+    const now = new Date();
+    const threshold = new Date(now.getTime() + thresholdHours * 60 * 60 * 1000);
+
+    return this.drizzle.db
+      .select({ task: externalTasks, userId: providerUserMappings.userId })
+      .from(externalTasks)
+      .innerJoin(
+        providerUserMappings,
+        and(
+          eq(providerUserMappings.connectionId, externalTasks.connectionId),
+          eq(providerUserMappings.providerUserId, externalTasks.assigneeExternalId),
+        ),
+      )
+      .where(
+        and(
+          isNotNull(externalTasks.dueDate),
+          gte(externalTasks.dueDate, now),
+          lte(externalTasks.dueDate, threshold),
+          notInArray(externalTasks.status, ['DONE', 'CANCELLED']),
+          isNull(externalTasks.dueSoonReminderSentAt),
+        ),
+      )
+      .limit(limit);
+  }
+
+  /**
+   * Get tasks whose due date is in the past (but not more than
+   * `OVERDUE_LOOKBACK_DAYS` days ago), that haven't already had an overdue
+   * reminder sent, joined to the Collabute user who should be notified.
+   * Same connectionId+providerUserId join/exclusion as above.
+   *
+   * The lookback floor is deliberate: without it, the first run after
+   * `overdueReminderSentAt` was introduced (NULL on every pre-existing row)
+   * would treat every historically-overdue task as reminder-worthy in one
+   * shot.
+   */
+  async getTasksNeedingOverdueReminder(
+    limit: number = REMINDER_QUERY_DEFAULT_LIMIT,
+  ): Promise<TaskReminderCandidate[]> {
+    const now = new Date();
+    const lookbackFloor = new Date(now.getTime() - OVERDUE_LOOKBACK_DAYS * 24 * 60 * 60 * 1000);
+
+    return this.drizzle.db
+      .select({ task: externalTasks, userId: providerUserMappings.userId })
+      .from(externalTasks)
+      .innerJoin(
+        providerUserMappings,
+        and(
+          eq(providerUserMappings.connectionId, externalTasks.connectionId),
+          eq(providerUserMappings.providerUserId, externalTasks.assigneeExternalId),
+        ),
+      )
+      .where(
+        and(
+          isNotNull(externalTasks.dueDate),
+          lt(externalTasks.dueDate, now),
+          gte(externalTasks.dueDate, lookbackFloor),
+          notInArray(externalTasks.status, ['DONE', 'CANCELLED']),
+          isNull(externalTasks.overdueReminderSentAt),
+        ),
+      )
+      .limit(limit);
+  }
+
+  /** Mark a task's due-soon reminder as sent (dedupe guard for the reminder cron). */
+  async markDueSoonReminderSent(taskId: string): Promise<void> {
+    await this.drizzle.db
+      .update(externalTasks)
+      .set({ dueSoonReminderSentAt: new Date() })
+      .where(eq(externalTasks.id, taskId));
+  }
+
+  /** Mark a task's overdue reminder as sent (dedupe guard for the reminder cron). */
+  async markOverdueReminderSent(taskId: string): Promise<void> {
+    await this.drizzle.db
+      .update(externalTasks)
+      .set({ overdueReminderSentAt: new Date() })
+      .where(eq(externalTasks.id, taskId));
   }
 
   /**
