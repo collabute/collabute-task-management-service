@@ -16,6 +16,7 @@
 
 - Test files MUST be named `*.spec.ts` (confirmed `testRegex: ".*\\.spec\\.ts$"` in both repos).
 - **Deploy-ordering constraint**: gateway's `createNotificationSchema` Zod enum (`src/product/inbox/inbox.types.ts`) must accept `TASK_COMMENTED`/`TASK_DUE_SOON`/`TASK_OVERDUE` before task-management-service's new code sends them, or gateway's internal-create endpoint 400-rejects at runtime. Gateway Tasks 1-2 must ship first.
+- **Second deploy-ordering constraint (discovered mid-implementation)**: `collabute-task-management-service` does not own its own database migrations — `db:generate`/`db:migrate`/`db:push` are hard-blocked there (`scripts/schema-owner-guard.ts`), since both repos share one physical Postgres database and gateway is the sole migration owner. The due-date reminder columns (`dueSoonReminderSentAt`/`overdueReminderSentAt`) must be migrated in gateway FIRST (Task 4a), then mirrored into task-management-service's own leaner schema copy with no migration commands (Task 4b) — Task 4b must not run before Task 4a's migration has actually applied to the shared database.
 - `providerUserMappings` has **no `organizationId` or `providerType` column** — any query resolving a task's assignee to a Collabute `userId` must join through `connectionId` (`providerUserMappings.connectionId == externalTasks.connectionId`), not organization id directly.
 - `externalTasks.assigneeUserId` is a dead column (defined, indexed, never written anywhere in this codebase) — do NOT use it; use the `assigneeExternalId → providerUserMappings.providerUserId` join instead, matching `getMyTasks()`'s established pattern.
 - All gateway commands run from `/Users/behroozshahabedin/Documents/builds/collabute-gateway`; all task-management-service commands run from `/Users/behroozshahabedin/Documents/builds/collabute-task-management-service`, unless stated otherwise.
@@ -396,18 +397,20 @@ git commit -m "feat(webhooks): notify on task comment creation (Linear + Jira)"
 
 ---
 
-### Task 4 (task-management-service): Due-date reminder schema — dedupe columns
+### Task 4a (gateway): Due-date reminder schema — dedupe columns (actual migration)
+
+**CORRECTION discovered mid-implementation:** `collabute-task-management-service` does NOT own its own database migrations. Its `package.json` `db:generate`/`db:migrate`/`db:push` scripts are wrapped by `scripts/schema-owner-guard.ts`, which unconditionally exits 1 with: *"The shared PostgreSQL schema is owned by collabute-gateway. Make schema changes in collabute-gateway/src/database/schema, generate/apply migrations there, then copy only the required schema file here."* Both repos share one physical Postgres database; gateway is the sole migration owner. `collabute-gateway/src/database/schema/external-tasks.ts` already exists as the canonical copy (confirmed — it's a fuller version with `relations`/comments; task-management-service's copy is a leaner subset with the same columns). This task does the REAL migration in gateway; Task 4b (below) updates task-management-service's own leaner copy to match, with no migration commands.
 
 **Files:**
-- Modify: `collabute-task-management-service/src/database/schema/external-tasks.ts`
-- Test: `collabute-task-management-service/src/database/schema/external-tasks.spec.ts` (create if none exists — check first)
+- Modify: `collabute-gateway/src/database/schema/external-tasks.ts`
+- Test: `collabute-gateway/src/database/schema/external-tasks.spec.ts` (create if none exists — check first)
 
 **Interfaces:**
-- Produces: `externalTasks.dueSoonReminderSentAt`, `externalTasks.overdueReminderSentAt` (both nullable timestamps) — consumed by Task 6's cron and its service methods.
+- Produces: `externalTasks.dueSoonReminderSentAt`, `externalTasks.overdueReminderSentAt` (both nullable timestamps) on the real, shared database table — consumed by Task 4b's schema-copy update and Task 5/6's service methods and cron (in task-management-service, which reads/writes the same physical table via its own Drizzle client pointed at the same `DATABASE_URL`).
 
-- [ ] **Step 1: Check for an existing schema test file for this table**
+- [ ] **Step 1: Check for an existing schema test file for this table in gateway**
 
-`find src/database/schema -iname "external-tasks*"` — if a spec file already exists, add to it; if not, create a new minimal one.
+`find src/database/schema -iname "external-tasks*"` from `/Users/behroozshahabedin/Documents/builds/collabute-gateway` — if a spec file already exists, add to it; if not, create a new minimal one.
 
 - [ ] **Step 2: Write the failing test**
 
@@ -425,12 +428,12 @@ describe('externalTasks schema — due-date reminder dedupe columns', () => {
 
 - [ ] **Step 3: Run test to verify it fails**
 
-Run: `pnpm test -- src/database/schema/external-tasks.spec.ts`
+Run (from `collabute-gateway`): `pnpm test -- src/database/schema/external-tasks.spec.ts`
 Expected: FAIL.
 
 - [ ] **Step 4: Add the two columns**
 
-In `external-tasks.ts`, add two new nullable timestamp columns to the table definition (place them near `dueDate` for readability):
+In `collabute-gateway/src/database/schema/external-tasks.ts`, add two new nullable timestamp columns to the table definition (place them near `dueDate` for readability, matching this file's existing commented style):
 ```ts
     dueSoonReminderSentAt: timestamp('due_soon_reminder_sent_at', { withTimezone: true }),
     overdueReminderSentAt: timestamp('overdue_reminder_sent_at', { withTimezone: true }),
@@ -443,23 +446,84 @@ Expected: PASS.
 
 - [ ] **Step 6: Generate and apply the migration**
 
-Find this repo's exact migration commands first (check `package.json` scripts — likely `db:generate`/`db:migrate`, matching gateway's convention, but confirm the exact script names in THIS repo before running):
+From `collabute-gateway`:
 ```bash
 pnpm run db:generate
 pnpm run db:migrate
 ```
 Expected: a migration that ONLY adds two nullable columns via `ALTER TABLE "external_tasks" ADD COLUMN ...` × 2. No other statements.
 
-- [ ] **Step 7: Run the full test suite**
+- [ ] **Step 7: Run the full gateway test suite**
 
-Run: `npx jest`
-Expected: same baseline (51/55, 4 pre-existing unrelated failures).
+Run: `pnpm test`
+Expected: same 5 pre-existing baseline failures as every prior gateway task in this project (mcp-registry, config.service NODE_ENV drift, websocket-proxy, session-enricher, google-oauth), nothing new.
 
 - [ ] **Step 8: Commit**
 
 ```bash
 git add src/database/schema/external-tasks.ts src/database/schema/external-tasks.spec.ts drizzle/
 git commit -m "feat(tasks): add due-soon/overdue reminder dedupe columns to external_tasks"
+```
+
+---
+
+### Task 4b (task-management-service): Mirror the two new columns into this repo's schema copy
+
+**Files:**
+- Modify: `collabute-task-management-service/src/database/schema/external-tasks.ts`
+- Test: `collabute-task-management-service/src/database/schema/external-tasks.spec.ts` (create if none exists — check first)
+
+**Interfaces:**
+- Produces: the same `dueSoonReminderSentAt`/`overdueReminderSentAt` columns, added to THIS repo's leaner schema copy so its own Drizzle queries (Task 5's service methods) can reference them. No migration commands run here — Task 4a already changed the real database; this step only updates the TypeScript type/query-builder definition to match.
+
+- [ ] **Step 1: Confirm Task 4a has already been merged/applied**
+
+Before starting, confirm the gateway-side migration (Task 4a) has actually been applied to the shared database this worktree's `.env`/`DATABASE_URL` points at — e.g. connect and check `\d external_tasks` shows the two new columns, or simply trust that Task 4a's `db:migrate` step already ran successfully against the same shared DB. If you cannot confirm the columns exist on the real table, STOP and report BLOCKED rather than adding a schema-only definition for columns that don't physically exist yet (Drizzle would generate queries referencing them, which would fail at runtime).
+
+- [ ] **Step 2: Write the failing test**
+
+Same test as Task 4a's Step 2, adapted to this repo's leaner file (no comments needed):
+```ts
+import { externalTasks } from './external-tasks';
+
+describe('externalTasks schema — due-date reminder dedupe columns', () => {
+  it('has dueSoonReminderSentAt and overdueReminderSentAt columns', () => {
+    expect(Object.keys(externalTasks)).toEqual(
+      expect.arrayContaining(['dueSoonReminderSentAt', 'overdueReminderSentAt']),
+    );
+  });
+});
+```
+
+- [ ] **Step 3: Run test to verify it fails**
+
+Run: `pnpm test -- src/database/schema/external-tasks.spec.ts`
+Expected: FAIL.
+
+- [ ] **Step 4: Add the two columns to this repo's copy**
+
+In `collabute-task-management-service/src/database/schema/external-tasks.ts`, add the same two columns, matching this file's existing (comment-free) style — read the current file first to place them consistently (e.g. near `dueDate`):
+```ts
+    dueSoonReminderSentAt: timestamp('due_soon_reminder_sent_at', { withTimezone: true }),
+    overdueReminderSentAt: timestamp('overdue_reminder_sent_at', { withTimezone: true }),
+```
+Do NOT run `pnpm run db:generate`/`db:migrate`/`db:push` in this repo — they are hard-blocked (`schema-owner-guard.ts`) and the physical migration already happened in gateway (Task 4a). This step is a type-definition-only change.
+
+- [ ] **Step 5: Run test to verify it passes**
+
+Run: `pnpm test -- src/database/schema/external-tasks.spec.ts`
+Expected: PASS.
+
+- [ ] **Step 6: Run the full test suite**
+
+Run: `npx jest`
+Expected: same baseline (51/55, 4 pre-existing unrelated failures).
+
+- [ ] **Step 7: Commit**
+
+```bash
+git add src/database/schema/external-tasks.ts src/database/schema/external-tasks.spec.ts
+git commit -m "feat(tasks): mirror due-soon/overdue reminder columns into this repo's schema copy"
 ```
 
 ---
