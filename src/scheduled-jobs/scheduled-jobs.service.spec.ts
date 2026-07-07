@@ -122,9 +122,10 @@ describe('ScheduledJobsService', () => {
     };
     const inboxClient = {
       isAvailable: jest.fn().mockReturnValue(true),
+      // InboxClient.createAndEmitNotification never rejects; a failed send resolves null.
       createAndEmitNotification: jest
         .fn()
-        .mockRejectedValueOnce(new Error('boom'))
+        .mockResolvedValueOnce(null)
         .mockResolvedValueOnce({ id: 'notif_b' }),
     };
 

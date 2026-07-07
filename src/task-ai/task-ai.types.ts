@@ -59,7 +59,9 @@ const RetrievalConfigSchema = z
   .union([MemoryFirstRetrievalConfigSchema, LegacyRetrievalConfigSchema])
   .optional();
 
-const IntegrationMentionProviderSchema = z.enum([
+// Single source of truth for mentionable integrations. task-ai.service.ts imports the
+// inferred IntegrationMentionProvider type below (see its integrationMentionLabel switch).
+export const IntegrationMentionProviderSchema = z.enum([
   'google_calendar',
   'linear',
   'jira',
@@ -67,7 +69,10 @@ const IntegrationMentionProviderSchema = z.enum([
   'vercel',
   'github',
   'posthog',
+  'notion',
 ]);
+
+export type IntegrationMentionProvider = z.infer<typeof IntegrationMentionProviderSchema>;
 
 const ProviderContextSchema = z
   .object({

@@ -24,6 +24,7 @@ import type {
   TaskChatStreamEvent,
   TaskChatRequest,
   TaskListChatRequest,
+  IntegrationMentionProvider,
 } from './task-ai.types';
 import type {
   PendingTaskAction,
@@ -51,16 +52,6 @@ const TASK_RATE_LIMITS: Record<
   updateTask: { windowMs: 60_000, maxCalls: 20 },
   assignTask: { windowMs: 60_000, maxCalls: 20 },
 };
-
-type IntegrationMentionProvider =
-  | 'google_calendar'
-  | 'linear'
-  | 'jira'
-  | 'slack'
-  | 'vercel'
-  | 'github'
-  | 'posthog'
-  | 'notion';
 
 type TaskProviderPreference = 'LINEAR' | 'JIRA';
 

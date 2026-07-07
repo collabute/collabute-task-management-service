@@ -32,7 +32,7 @@ export class ScheduledJobsService {
       for (const candidate of dueSoon) {
         try {
           if (this.inboxClient.isAvailable()) {
-            await this.inboxClient.createAndEmitNotification({
+            const notification = await this.inboxClient.createAndEmitNotification({
               userId: candidate.userId,
               organizationId: candidate.task.organizationId,
               category: 'TICKET_UPDATE',
@@ -43,7 +43,11 @@ export class ScheduledJobsService {
               sourceId: candidate.task.id,
               actionUrl: candidate.task.externalUrl,
             });
-            await this.externalTasksService.markDueSoonReminderSent(candidate.task.id);
+            // createAndEmitNotification never throws; it resolves null on a failed send.
+            // Only stamp the task as reminded when a notification actually went out.
+            if (notification) {
+              await this.externalTasksService.markDueSoonReminderSent(candidate.task.id);
+            }
           }
         } catch (error) {
           this.logger.error(`Due-soon reminder failed for task ${candidate.task.id}`, error);
@@ -55,7 +59,7 @@ export class ScheduledJobsService {
       for (const candidate of overdue) {
         try {
           if (this.inboxClient.isAvailable()) {
-            await this.inboxClient.createAndEmitNotification({
+            const notification = await this.inboxClient.createAndEmitNotification({
               userId: candidate.userId,
               organizationId: candidate.task.organizationId,
               category: 'TICKET_UPDATE',
@@ -66,7 +70,11 @@ export class ScheduledJobsService {
               sourceId: candidate.task.id,
               actionUrl: candidate.task.externalUrl,
             });
-            await this.externalTasksService.markOverdueReminderSent(candidate.task.id);
+            // createAndEmitNotification never throws; it resolves null on a failed send.
+            // Only stamp the task as reminded when a notification actually went out.
+            if (notification) {
+              await this.externalTasksService.markOverdueReminderSent(candidate.task.id);
+            }
           }
         } catch (error) {
           this.logger.error(`Overdue reminder failed for task ${candidate.task.id}`, error);
