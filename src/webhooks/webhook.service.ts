@@ -676,6 +676,45 @@ export class WebhookService {
     });
   }
 
+  /**
+   * Shared inbox-notification path for external-task webhook events (ticket
+   * create/update and new-comment). Each call site supplies its own
+   * type/title/description/metadata; the guard, client call shape, and
+   * catch-warn behavior are identical across all of them.
+   */
+  private async createTaskInboxNotification(
+    connection: ConnectionRecord,
+    input: {
+      type: 'TASK_CREATED' | 'TASK_UPDATED' | 'TASK_COMMENTED';
+      title: string;
+      description: string;
+      /** Internal externalTasks row id — sourceId for EXTERNAL_TASK is always the internal id. */
+      taskId: string;
+      actionUrl?: string;
+      metadata: Record<string, unknown>;
+    },
+    warnMessage: string,
+  ): Promise<void> {
+    if (!connection.installerUserId || !this.inboxClient.isAvailable()) return;
+
+    try {
+      await this.inboxClient.createAndEmitNotification({
+        userId: connection.installerUserId,
+        organizationId: connection.organizationId,
+        category: 'TICKET_UPDATE',
+        type: input.type,
+        title: input.title,
+        description: input.description,
+        sourceType: 'EXTERNAL_TASK',
+        sourceId: input.taskId,
+        actionUrl: input.actionUrl,
+        metadata: input.metadata,
+      });
+    } catch (error) {
+      this.logger.warn(warnMessage, error);
+    }
+  }
+
   private async createTicketUpdateNotification(
     connection: ConnectionRecord,
     input: {
@@ -688,28 +727,22 @@ export class WebhookService {
       actionUrl?: string;
     },
   ): Promise<void> {
-    if (!connection.installerUserId || !this.inboxClient.isAvailable()) return;
-
-    try {
-      await this.inboxClient.createAndEmitNotification({
-        userId: connection.installerUserId,
-        organizationId: connection.organizationId,
-        category: 'TICKET_UPDATE',
+    await this.createTaskInboxNotification(
+      connection,
+      {
         type: input.action === 'created' ? 'TASK_CREATED' : 'TASK_UPDATED',
         title: `${input.externalKey} ${input.action}`,
         description: `${input.providerName}: ${input.title}`,
-        sourceType: 'EXTERNAL_TASK',
-        sourceId: input.taskId,
+        taskId: input.taskId,
         actionUrl: input.actionUrl,
         metadata: {
           providerName: input.providerName,
           externalKey: input.externalKey,
           action: input.action,
         },
-      });
-    } catch (error) {
-      this.logger.warn('Failed to create ticket update inbox notification', error);
-    }
+      },
+      'Failed to create ticket update inbox notification',
+    );
   }
 
   private async createTaskCommentedNotification(
@@ -723,27 +756,21 @@ export class WebhookService {
       actionUrl: string;
     },
   ): Promise<void> {
-    if (!connection.installerUserId || !this.inboxClient.isAvailable()) return;
-
-    try {
-      await this.inboxClient.createAndEmitNotification({
-        userId: connection.installerUserId,
-        organizationId: connection.organizationId,
-        category: 'TICKET_UPDATE',
+    await this.createTaskInboxNotification(
+      connection,
+      {
         type: 'TASK_COMMENTED',
         title: `New comment on ${input.externalKey}`,
         description: `${input.providerName}: ${input.title}`,
-        sourceType: 'EXTERNAL_TASK',
-        sourceId: input.taskId,
+        taskId: input.taskId,
         actionUrl: input.actionUrl,
         metadata: {
           providerName: input.providerName,
           externalKey: input.externalKey,
         },
-      });
-    } catch (error) {
-      this.logger.warn('Failed to create task-commented inbox notification', error);
-    }
+      },
+      'Failed to create task-commented inbox notification',
+    );
   }
 
   private async handleJiraIssueDeleted(

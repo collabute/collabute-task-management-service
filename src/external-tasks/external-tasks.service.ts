@@ -6,7 +6,21 @@ import {
   Logger,
   NotFoundException,
 } from '@nestjs/common';
-import { eq, and, asc, desc, sql, gte, lte, lt, or, isNotNull, isNull, notInArray } from 'drizzle-orm';
+import {
+  eq,
+  and,
+  asc,
+  desc,
+  sql,
+  gte,
+  lte,
+  lt,
+  or,
+  isNotNull,
+  isNull,
+  notInArray,
+  inArray,
+} from 'drizzle-orm';
 import { DrizzleService } from '../database';
 import {
   externalTasks,
@@ -1202,20 +1216,22 @@ export class ExternalTasksService {
       .limit(limit);
   }
 
-  /** Mark a task's due-soon reminder as sent (dedupe guard for the reminder cron). */
-  async markDueSoonReminderSent(taskId: string): Promise<void> {
+  /** Mark due-soon reminders as sent for a batch of tasks (dedupe guard for the reminder cron). */
+  async markDueSoonRemindersSent(taskIds: string[]): Promise<void> {
+    if (taskIds.length === 0) return;
     await this.drizzle.db
       .update(externalTasks)
       .set({ dueSoonReminderSentAt: new Date() })
-      .where(eq(externalTasks.id, taskId));
+      .where(inArray(externalTasks.id, taskIds));
   }
 
-  /** Mark a task's overdue reminder as sent (dedupe guard for the reminder cron). */
-  async markOverdueReminderSent(taskId: string): Promise<void> {
+  /** Mark overdue reminders as sent for a batch of tasks (dedupe guard for the reminder cron). */
+  async markOverdueRemindersSent(taskIds: string[]): Promise<void> {
+    if (taskIds.length === 0) return;
     await this.drizzle.db
       .update(externalTasks)
       .set({ overdueReminderSentAt: new Date() })
-      .where(eq(externalTasks.id, taskId));
+      .where(inArray(externalTasks.id, taskIds));
   }
 
   /**

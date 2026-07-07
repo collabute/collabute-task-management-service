@@ -27,8 +27,8 @@ describe('ScheduledJobsService', () => {
     const externalTasksService = {
       getTasksNeedingDueSoonReminder: jest.fn().mockResolvedValue([{ task, userId: 'user_1' }]),
       getTasksNeedingOverdueReminder: jest.fn().mockResolvedValue([]),
-      markDueSoonReminderSent: jest.fn().mockResolvedValue(undefined),
-      markOverdueReminderSent: jest.fn().mockResolvedValue(undefined),
+      markDueSoonRemindersSent: jest.fn().mockResolvedValue(undefined),
+      markOverdueRemindersSent: jest.fn().mockResolvedValue(undefined),
     };
     const inboxClient = {
       isAvailable: jest.fn().mockReturnValue(true),
@@ -46,7 +46,8 @@ describe('ScheduledJobsService', () => {
         actionUrl: 'https://linear.app/x',
       }),
     );
-    expect(externalTasksService.markDueSoonReminderSent).toHaveBeenCalledWith('task_1');
+    expect(externalTasksService.markDueSoonRemindersSent).toHaveBeenCalledWith(['task_1']);
+    expect(externalTasksService.markOverdueRemindersSent).not.toHaveBeenCalled();
   });
 
   it('sends a TASK_OVERDUE notification for each overdue candidate and marks it sent', async () => {
@@ -54,8 +55,8 @@ describe('ScheduledJobsService', () => {
     const externalTasksService = {
       getTasksNeedingDueSoonReminder: jest.fn().mockResolvedValue([]),
       getTasksNeedingOverdueReminder: jest.fn().mockResolvedValue([{ task, userId: 'user_2' }]),
-      markDueSoonReminderSent: jest.fn().mockResolvedValue(undefined),
-      markOverdueReminderSent: jest.fn().mockResolvedValue(undefined),
+      markDueSoonRemindersSent: jest.fn().mockResolvedValue(undefined),
+      markOverdueRemindersSent: jest.fn().mockResolvedValue(undefined),
     };
     const inboxClient = {
       isAvailable: jest.fn().mockReturnValue(true),
@@ -67,15 +68,16 @@ describe('ScheduledJobsService', () => {
     expect(inboxClient.createAndEmitNotification).toHaveBeenCalledWith(
       expect.objectContaining({ userId: 'user_2', type: 'TASK_OVERDUE', sourceId: 'task_2' }),
     );
-    expect(externalTasksService.markOverdueReminderSent).toHaveBeenCalledWith('task_2');
+    expect(externalTasksService.markOverdueRemindersSent).toHaveBeenCalledWith(['task_2']);
+    expect(externalTasksService.markDueSoonRemindersSent).not.toHaveBeenCalled();
   });
 
   it('does nothing when there are no candidates', async () => {
     const externalTasksService = {
       getTasksNeedingDueSoonReminder: jest.fn().mockResolvedValue([]),
       getTasksNeedingOverdueReminder: jest.fn().mockResolvedValue([]),
-      markDueSoonReminderSent: jest.fn(),
-      markOverdueReminderSent: jest.fn(),
+      markDueSoonRemindersSent: jest.fn(),
+      markOverdueRemindersSent: jest.fn(),
     };
     const inboxClient = {
       isAvailable: jest.fn().mockReturnValue(true),
@@ -85,6 +87,8 @@ describe('ScheduledJobsService', () => {
     await makeService(externalTasksService, inboxClient).taskDueDateReminder();
 
     expect(inboxClient.createAndEmitNotification).not.toHaveBeenCalled();
+    expect(externalTasksService.markDueSoonRemindersSent).not.toHaveBeenCalled();
+    expect(externalTasksService.markOverdueRemindersSent).not.toHaveBeenCalled();
   });
 
   it('skips sending and marking when the inbox client is unavailable', async () => {
@@ -92,8 +96,8 @@ describe('ScheduledJobsService', () => {
     const externalTasksService = {
       getTasksNeedingDueSoonReminder: jest.fn().mockResolvedValue([{ task, userId: 'user_3' }]),
       getTasksNeedingOverdueReminder: jest.fn().mockResolvedValue([]),
-      markDueSoonReminderSent: jest.fn().mockResolvedValue(undefined),
-      markOverdueReminderSent: jest.fn().mockResolvedValue(undefined),
+      markDueSoonRemindersSent: jest.fn().mockResolvedValue(undefined),
+      markOverdueRemindersSent: jest.fn().mockResolvedValue(undefined),
     };
     const inboxClient = {
       isAvailable: jest.fn().mockReturnValue(false),
@@ -103,10 +107,10 @@ describe('ScheduledJobsService', () => {
     await makeService(externalTasksService, inboxClient).taskDueDateReminder();
 
     expect(inboxClient.createAndEmitNotification).not.toHaveBeenCalled();
-    expect(externalTasksService.markDueSoonReminderSent).not.toHaveBeenCalled();
+    expect(externalTasksService.markDueSoonRemindersSent).not.toHaveBeenCalled();
   });
 
-  it('continues with remaining candidates when one notification fails', async () => {
+  it('continues with remaining candidates when one notification fails, marking only the successful one', async () => {
     const taskA = { id: 'task_a', externalKey: 'ENG-4', title: 'A', externalUrl: 'https://linear.app/a' };
     const taskB = { id: 'task_b', externalKey: 'ENG-5', title: 'B', externalUrl: 'https://linear.app/b' };
     const externalTasksService = {
@@ -117,8 +121,8 @@ describe('ScheduledJobsService', () => {
           { task: taskB, userId: 'user_b' },
         ]),
       getTasksNeedingOverdueReminder: jest.fn().mockResolvedValue([]),
-      markDueSoonReminderSent: jest.fn().mockResolvedValue(undefined),
-      markOverdueReminderSent: jest.fn().mockResolvedValue(undefined),
+      markDueSoonRemindersSent: jest.fn().mockResolvedValue(undefined),
+      markOverdueRemindersSent: jest.fn().mockResolvedValue(undefined),
     };
     const inboxClient = {
       isAvailable: jest.fn().mockReturnValue(true),
@@ -131,7 +135,48 @@ describe('ScheduledJobsService', () => {
 
     await makeService(externalTasksService, inboxClient).taskDueDateReminder();
 
-    expect(externalTasksService.markDueSoonReminderSent).not.toHaveBeenCalledWith('task_a');
-    expect(externalTasksService.markDueSoonReminderSent).toHaveBeenCalledWith('task_b');
+    expect(externalTasksService.markDueSoonRemindersSent).toHaveBeenCalledTimes(1);
+    const [markedIds] = externalTasksService.markDueSoonRemindersSent.mock.calls[0];
+    expect(markedIds).not.toContain('task_a');
+    expect(markedIds).toContain('task_b');
+  });
+
+  it('dispatches notifications in bounded-concurrency chunks, not all at once', async () => {
+    const candidates = Array.from({ length: 23 }, (_, i) => ({
+      task: {
+        id: `task_${i}`,
+        externalKey: `ENG-${i}`,
+        title: `Task ${i}`,
+        externalUrl: `https://linear.app/${i}`,
+      },
+      userId: `user_${i}`,
+    }));
+    const externalTasksService = {
+      getTasksNeedingDueSoonReminder: jest.fn().mockResolvedValue(candidates),
+      getTasksNeedingOverdueReminder: jest.fn().mockResolvedValue([]),
+      markDueSoonRemindersSent: jest.fn().mockResolvedValue(undefined),
+      markOverdueRemindersSent: jest.fn().mockResolvedValue(undefined),
+    };
+
+    let inFlight = 0;
+    let maxInFlight = 0;
+    const inboxClient = {
+      isAvailable: jest.fn().mockReturnValue(true),
+      createAndEmitNotification: jest.fn(async () => {
+        inFlight += 1;
+        maxInFlight = Math.max(maxInFlight, inFlight);
+        await Promise.resolve();
+        inFlight -= 1;
+        return { id: 'notif' };
+      }),
+    };
+
+    await makeService(externalTasksService, inboxClient).taskDueDateReminder();
+
+    expect(inboxClient.createAndEmitNotification).toHaveBeenCalledTimes(23);
+    expect(maxInFlight).toBeLessThanOrEqual(10);
+    expect(externalTasksService.markDueSoonRemindersSent).toHaveBeenCalledTimes(1);
+    const [markedIds] = externalTasksService.markDueSoonRemindersSent.mock.calls[0];
+    expect(markedIds).toHaveLength(23);
   });
 });

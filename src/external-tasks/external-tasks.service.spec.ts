@@ -266,33 +266,53 @@ describe('ExternalTasksService reminder queries', () => {
     });
   });
 
-  describe('markDueSoonReminderSent', () => {
-    it('updates dueSoonReminderSentAt for the given task id', async () => {
+  describe('markDueSoonRemindersSent', () => {
+    it('updates dueSoonReminderSentAt for the given task ids in one batched call', async () => {
       const drizzle = createDbMock();
       const service = createService(drizzle);
 
-      await service.markDueSoonReminderSent('task_1');
+      await service.markDueSoonRemindersSent(['task_1', 'task_2']);
 
+      expect(drizzle.mocks.update).toHaveBeenCalledTimes(1);
       expect(drizzle.mocks.update).toHaveBeenCalledWith(externalTasks);
       expect(drizzle.mocks.updateSet).toHaveBeenCalledWith({
         dueSoonReminderSentAt: expect.any(Date),
       });
       expect(drizzle.mocks.updateWhere).toHaveBeenCalledWith(expect.anything());
     });
-  });
 
-  describe('markOverdueReminderSent', () => {
-    it('updates overdueReminderSentAt for the given task id', async () => {
+    it('skips the update entirely when there are no task ids', async () => {
       const drizzle = createDbMock();
       const service = createService(drizzle);
 
-      await service.markOverdueReminderSent('task_1');
+      await service.markDueSoonRemindersSent([]);
 
+      expect(drizzle.mocks.update).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('markOverdueRemindersSent', () => {
+    it('updates overdueReminderSentAt for the given task ids in one batched call', async () => {
+      const drizzle = createDbMock();
+      const service = createService(drizzle);
+
+      await service.markOverdueRemindersSent(['task_1', 'task_2']);
+
+      expect(drizzle.mocks.update).toHaveBeenCalledTimes(1);
       expect(drizzle.mocks.update).toHaveBeenCalledWith(externalTasks);
       expect(drizzle.mocks.updateSet).toHaveBeenCalledWith({
         overdueReminderSentAt: expect.any(Date),
       });
       expect(drizzle.mocks.updateWhere).toHaveBeenCalledWith(expect.anything());
+    });
+
+    it('skips the update entirely when there are no task ids', async () => {
+      const drizzle = createDbMock();
+      const service = createService(drizzle);
+
+      await service.markOverdueRemindersSent([]);
+
+      expect(drizzle.mocks.update).not.toHaveBeenCalled();
     });
   });
 });
