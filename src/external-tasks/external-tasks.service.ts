@@ -6,7 +6,7 @@ import {
   Logger,
   NotFoundException,
 } from '@nestjs/common';
-import { eq, and, desc, sql, gte, lte, lt, or, isNotNull, isNull, notInArray } from 'drizzle-orm';
+import { eq, and, asc, desc, sql, gte, lte, lt, or, isNotNull, isNull, notInArray } from 'drizzle-orm';
 import { DrizzleService } from '../database';
 import {
   externalTasks,
@@ -1127,8 +1127,16 @@ export class ExternalTasksService {
     const now = new Date();
     const threshold = new Date(now.getTime() + thresholdHours * 60 * 60 * 1000);
 
+    // DISTINCT ON (task id): the reminder stamp lives on the task row, so each
+    // task gets exactly one reminder even if provider_user_mappings holds more
+    // than one Collabute user for the assignee's provider identity (possible
+    // until a unique (connectionId, providerUserId) constraint lands in the
+    // gateway-owned schema). Earliest-created mapping wins, deterministically.
     return this.drizzle.db
-      .select({ task: externalTasks, userId: providerUserMappings.userId })
+      .selectDistinctOn([externalTasks.id], {
+        task: externalTasks,
+        userId: providerUserMappings.userId,
+      })
       .from(externalTasks)
       .innerJoin(
         providerUserMappings,
@@ -1146,6 +1154,7 @@ export class ExternalTasksService {
           isNull(externalTasks.dueSoonReminderSentAt),
         ),
       )
+      .orderBy(asc(externalTasks.id), asc(providerUserMappings.createdAt))
       .limit(limit);
   }
 
@@ -1166,8 +1175,12 @@ export class ExternalTasksService {
     const now = new Date();
     const lookbackFloor = new Date(now.getTime() - OVERDUE_LOOKBACK_DAYS * 24 * 60 * 60 * 1000);
 
+    // Same DISTINCT ON (task id) rationale as getTasksNeedingDueSoonReminder.
     return this.drizzle.db
-      .select({ task: externalTasks, userId: providerUserMappings.userId })
+      .selectDistinctOn([externalTasks.id], {
+        task: externalTasks,
+        userId: providerUserMappings.userId,
+      })
       .from(externalTasks)
       .innerJoin(
         providerUserMappings,
@@ -1185,6 +1198,7 @@ export class ExternalTasksService {
           isNull(externalTasks.overdueReminderSentAt),
         ),
       )
+      .orderBy(asc(externalTasks.id), asc(providerUserMappings.createdAt))
       .limit(limit);
   }
 

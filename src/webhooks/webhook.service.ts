@@ -193,7 +193,7 @@ export class WebhookService {
     void this.createTicketUpdateNotification(connection, {
       action: 'created',
       providerName: 'Linear',
-      externalId: issueData.id as string,
+      taskId: created.id,
       externalKey: issueData.identifier as string,
       title: issueData.title as string,
       actionUrl: issueData.url as string | undefined,
@@ -233,7 +233,7 @@ export class WebhookService {
     void this.createTicketUpdateNotification(connection, {
       action: 'updated',
       providerName: 'Linear',
-      externalId: existing.id,
+      taskId: existing.id,
       externalKey: (issueData.identifier as string) ?? existing.externalKey,
       title: (issueData.title as string) ?? existing.title,
       actionUrl: (issueData.url as string | undefined) ?? existing.externalUrl ?? undefined,
@@ -346,7 +346,7 @@ export class WebhookService {
     this.logger.log(`Cached comment on ${task.externalKey}`);
     void this.createTaskCommentedNotification(connection, {
       providerName: 'Linear',
-      externalId: task.externalId,
+      taskId: task.id,
       externalKey: task.externalKey,
       title: task.title,
       actionUrl: task.externalUrl,
@@ -618,32 +618,35 @@ export class WebhookService {
     const priority = fields.priority as { name: string } | undefined;
     const assignee = fields.assignee as { accountId: string } | null | undefined;
 
-    await this.drizzle.db.insert(externalTasks).values({
-      providerType: 'JIRA',
-      connectionId: connection.id,
-      externalId: issue.id,
-      externalKey: issue.key,
-      externalUrl: await this.buildJiraIssueUrl(connection.organizationId, issue.key),
-      title: fields.summary as string,
-      description: typeof fields.description === 'string' ? fields.description : null,
-      status: mapStatusFromJira(status?.name ?? 'To Do', status?.statusCategory?.key),
-      priority: priority ? mapPriorityFromJira(priority.name) : 'NONE',
-      assigneeExternalId: assignee?.accountId ?? null,
-      dueDate: fields.duedate ? new Date(fields.duedate as string) : null,
-      externalCreatedAt: new Date(fields.created as string),
-      externalUpdatedAt: new Date(fields.updated as string),
-      lastSyncedAt: new Date(),
-      organizationId: connection.organizationId,
-      providerMetadata: {
-        statusCategoryKey: status?.statusCategory?.key,
-      },
-    });
+    const [created] = await this.drizzle.db
+      .insert(externalTasks)
+      .values({
+        providerType: 'JIRA',
+        connectionId: connection.id,
+        externalId: issue.id,
+        externalKey: issue.key,
+        externalUrl: await this.buildJiraIssueUrl(connection.organizationId, issue.key),
+        title: fields.summary as string,
+        description: typeof fields.description === 'string' ? fields.description : null,
+        status: mapStatusFromJira(status?.name ?? 'To Do', status?.statusCategory?.key),
+        priority: priority ? mapPriorityFromJira(priority.name) : 'NONE',
+        assigneeExternalId: assignee?.accountId ?? null,
+        dueDate: fields.duedate ? new Date(fields.duedate as string) : null,
+        externalCreatedAt: new Date(fields.created as string),
+        externalUpdatedAt: new Date(fields.updated as string),
+        lastSyncedAt: new Date(),
+        organizationId: connection.organizationId,
+        providerMetadata: {
+          statusCategoryKey: status?.statusCategory?.key,
+        },
+      })
+      .returning({ id: externalTasks.id });
 
     this.logger.log(`Cached new Jira issue: ${issue.key}`);
     void this.createTicketUpdateNotification(connection, {
       action: 'created',
       providerName: 'Jira',
-      externalId: issue.id,
+      taskId: created.id,
       externalKey: issue.key,
       title: fields.summary as string,
       actionUrl: await this.buildJiraIssueUrl(connection.organizationId, issue.key),
@@ -666,7 +669,7 @@ export class WebhookService {
     void this.createTicketUpdateNotification(connection, {
       action: 'updated',
       providerName: 'Jira',
-      externalId: existing.id,
+      taskId: existing.id,
       externalKey: issue.key,
       title: (issue.fields.summary as string) ?? existing.title,
       actionUrl: existing.externalUrl ?? (await this.buildJiraIssueUrl(connection.organizationId, issue.key)),
@@ -678,7 +681,8 @@ export class WebhookService {
     input: {
       action: 'created' | 'updated';
       providerName: string;
-      externalId: string;
+      /** Internal externalTasks row id — sourceId for EXTERNAL_TASK is always the internal id. */
+      taskId: string;
       externalKey: string;
       title: string;
       actionUrl?: string;
@@ -695,7 +699,7 @@ export class WebhookService {
         title: `${input.externalKey} ${input.action}`,
         description: `${input.providerName}: ${input.title}`,
         sourceType: 'EXTERNAL_TASK',
-        sourceId: input.externalId,
+        sourceId: input.taskId,
         actionUrl: input.actionUrl,
         metadata: {
           providerName: input.providerName,
@@ -712,7 +716,8 @@ export class WebhookService {
     connection: ConnectionRecord,
     input: {
       providerName: string;
-      externalId: string;
+      /** Internal externalTasks row id — sourceId for EXTERNAL_TASK is always the internal id. */
+      taskId: string;
       externalKey: string;
       title: string;
       actionUrl: string;
@@ -729,7 +734,7 @@ export class WebhookService {
         title: `New comment on ${input.externalKey}`,
         description: `${input.providerName}: ${input.title}`,
         sourceType: 'EXTERNAL_TASK',
-        sourceId: input.externalId,
+        sourceId: input.taskId,
         actionUrl: input.actionUrl,
         metadata: {
           providerName: input.providerName,
@@ -789,7 +794,7 @@ export class WebhookService {
       this.logger.log(`Cached Jira comment on ${task.externalKey}`);
       void this.createTaskCommentedNotification(connection, {
         providerName: 'Jira',
-        externalId: task.externalId,
+        taskId: task.id,
         externalKey: task.externalKey,
         title: task.title,
         actionUrl: task.externalUrl,

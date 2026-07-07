@@ -93,7 +93,8 @@ describe('WebhookService task-commented notifications', () => {
           category: 'TICKET_UPDATE',
           type: 'TASK_COMMENTED',
           sourceType: 'EXTERNAL_TASK',
-          sourceId: cachedTask.externalId,
+          // sourceId for EXTERNAL_TASK is always the internal row id, not the provider id.
+          sourceId: cachedTask.id,
           actionUrl: cachedTask.externalUrl,
         }),
       );
@@ -147,7 +148,8 @@ describe('WebhookService task-commented notifications', () => {
           category: 'TICKET_UPDATE',
           type: 'TASK_COMMENTED',
           sourceType: 'EXTERNAL_TASK',
-          sourceId: cachedTask.externalId,
+          // sourceId for EXTERNAL_TASK is always the internal row id, not the provider id.
+          sourceId: cachedTask.id,
           actionUrl: cachedTask.externalUrl,
         }),
       );

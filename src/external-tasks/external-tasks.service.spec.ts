@@ -61,22 +61,24 @@ describe('ExternalTasksService sync status mapping', () => {
 
 function createDbMock() {
   const selectLimit = jest.fn();
-  const selectWhere = jest.fn(() => ({ limit: selectLimit }));
+  const selectOrderBy = jest.fn(() => ({ limit: selectLimit }));
+  const selectWhere = jest.fn(() => ({ orderBy: selectOrderBy }));
   const selectInnerJoin = jest.fn(() => ({ where: selectWhere }));
   const selectFrom = jest.fn(() => ({ innerJoin: selectInnerJoin }));
-  const select = jest.fn(() => ({ from: selectFrom }));
+  const selectDistinctOn = jest.fn(() => ({ from: selectFrom }));
 
   const updateWhere = jest.fn().mockResolvedValue(undefined);
   const updateSet = jest.fn(() => ({ where: updateWhere }));
   const update = jest.fn(() => ({ set: updateSet }));
 
   return {
-    db: { select, update },
+    db: { selectDistinctOn, update },
     mocks: {
-      select,
+      selectDistinctOn,
       selectFrom,
       selectInnerJoin,
       selectWhere,
+      selectOrderBy,
       selectLimit,
       update,
       updateSet,
@@ -140,7 +142,7 @@ describe('ExternalTasksService reminder queries', () => {
       const result = await service.getTasksNeedingDueSoonReminder(24);
 
       expect(result).toEqual([{ task, userId: 'user_1' }]);
-      expect(drizzle.mocks.select).toHaveBeenCalledWith({
+      expect(drizzle.mocks.selectDistinctOn).toHaveBeenCalledWith([externalTasks.id], {
         task: externalTasks,
         userId: providerUserMappings.userId,
       });
@@ -195,7 +197,7 @@ describe('ExternalTasksService reminder queries', () => {
       const result = await service.getTasksNeedingOverdueReminder();
 
       expect(result).toEqual([{ task, userId: 'user_2' }]);
-      expect(drizzle.mocks.select).toHaveBeenCalledWith({
+      expect(drizzle.mocks.selectDistinctOn).toHaveBeenCalledWith([externalTasks.id], {
         task: externalTasks,
         userId: providerUserMappings.userId,
       });
