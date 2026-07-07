@@ -1,4 +1,4 @@
-import { Controller, Get, Post, Put, Req, Res, Logger, OnModuleInit } from '@nestjs/common';
+import { Controller, All, Req, Res, Logger, OnModuleInit } from '@nestjs/common';
 import { serve } from 'inngest/express';
 import type { Request, Response } from 'express';
 import { Public } from '../common';
@@ -37,14 +37,18 @@ export class InngestController implements OnModuleInit {
     this.logger.log(`Inngest serve endpoint initialized with ${functions.length} function(s)`);
   }
 
-  // Only the methods Inngest's serve API actually handles (GET/POST/PUT) are
-  // routed here; other verbs must not reach the handler (CVE-2026-42047
-  // defense-in-depth — see https://www.inngest.com/blog/cve-2026-42047).
+  // Only the methods Inngest's serve API actually handles (GET/POST/PUT) may
+  // reach the handler; other verbs get a 405 (CVE-2026-42047 defense-in-depth
+  // — see https://www.inngest.com/blog/cve-2026-42047). NOTE: this must be
+  // @All() + an in-handler check — stacking @Get()/@Post()/@Put() overwrites
+  // a single METHOD_METADATA value and registers only GET.
   @Public()
-  @Get()
-  @Post()
-  @Put()
+  @All()
   async handleInngest(@Req() req: Request, @Res() res: Response): Promise<void> {
+    if (req.method !== 'GET' && req.method !== 'POST' && req.method !== 'PUT') {
+      res.status(405).set('Allow', 'GET, POST, PUT').send('Method Not Allowed');
+      return;
+    }
     this.logger.debug(`Inngest ${req.method} request received`);
     await this.handler(req, res);
   }
