@@ -152,6 +152,8 @@ export class WebhookService {
 
     const projectFields = this.extractLinearProjectFields(issueData);
 
+    // Upsert: a concurrently running sync can insert this issue between the
+    // existence check above and this write — fold the race into an update.
     const [created] = await this.drizzle.db.insert(externalTasks).values({
       providerType: 'LINEAR',
       connectionId: connection.id,
@@ -171,6 +173,21 @@ export class WebhookService {
       projectId: projectFields.projectId,
       projectName: projectFields.projectName,
       providerMetadata: { stateId: issueData.stateId },
+    }).onConflictDoUpdate({
+      target: [externalTasks.connectionId, externalTasks.externalId],
+      set: {
+        title: issueData.title as string,
+        description: (issueData.description as string) ?? null,
+        status: this.mapLinearStatus(issueData),
+        priority: mapPriorityFromLinear((issueData.priority as number) ?? 0),
+        assigneeExternalId: (issueData.assigneeId as string) ?? null,
+        dueDate: issueData.dueDate ? new Date(issueData.dueDate as string) : null,
+        externalUpdatedAt: new Date(issueData.updatedAt as string),
+        lastSyncedAt: new Date(),
+        projectId: projectFields.projectId,
+        projectName: projectFields.projectName,
+        providerMetadata: { stateId: issueData.stateId },
+      },
     }).returning();
 
     if (!created) {
@@ -618,6 +635,8 @@ export class WebhookService {
     const priority = fields.priority as { name: string } | undefined;
     const assignee = fields.assignee as { accountId: string } | null | undefined;
 
+    // Upsert: a concurrently running sync can insert this issue between the
+    // existence check above and this write — fold the race into an update.
     const [created] = await this.drizzle.db
       .insert(externalTasks)
       .values({
@@ -638,6 +657,22 @@ export class WebhookService {
         organizationId: connection.organizationId,
         providerMetadata: {
           statusCategoryKey: status?.statusCategory?.key,
+        },
+      })
+      .onConflictDoUpdate({
+        target: [externalTasks.connectionId, externalTasks.externalId],
+        set: {
+          title: fields.summary as string,
+          description: typeof fields.description === 'string' ? fields.description : null,
+          status: mapStatusFromJira(status?.name ?? 'To Do', status?.statusCategory?.key),
+          priority: priority ? mapPriorityFromJira(priority.name) : 'NONE',
+          assigneeExternalId: assignee?.accountId ?? null,
+          dueDate: fields.duedate ? new Date(fields.duedate as string) : null,
+          externalUpdatedAt: new Date(fields.updated as string),
+          lastSyncedAt: new Date(),
+          providerMetadata: {
+            statusCategoryKey: status?.statusCategory?.key,
+          },
         },
       })
       .returning({ id: externalTasks.id });

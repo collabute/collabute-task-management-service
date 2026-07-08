@@ -36,9 +36,14 @@ export function createExternalTaskSyncFunction(
     {
       id: 'external-task-sync',
       retries: 2,
+      // env scope (not the default per-function scope) so this pool is
+      // SHARED with external-task-sync-debounced — otherwise the two
+      // functions can run syncFromProvider concurrently for the same org
+      // and race on external_tasks inserts.
       concurrency: {
+        scope: 'env',
         limit: 1,
-        key: 'event.data.organizationId',
+        key: '"external-task-sync:" + event.data.organizationId',
       },
     },
     { event: INNGEST_EVENTS.EXTERNAL_TASK_SYNC_REQUESTED },

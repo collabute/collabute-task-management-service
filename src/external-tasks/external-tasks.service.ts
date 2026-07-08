@@ -42,6 +42,7 @@ import {
   type ExternalTaskSyncStatus,
 } from './external-task-sync-status.util';
 import {
+  describeSyncTaskError,
   shouldPersistSyncSuccess,
   summarizeSyncErrors,
 } from './external-task-sync-outcome.util';
@@ -549,6 +550,10 @@ export class ExternalTasksService {
               .where(eq(externalTasks.id, existing.id));
             result.updated++;
           } else {
+            // Upsert instead of plain insert: a webhook handler or a
+            // concurrently running sync can insert the same task between the
+            // existence check above and this write. Conflicting on
+            // (connection_id, external_id) folds that race into an update.
             const [created] = await this.drizzle.db.insert(externalTasks).values({
               providerType,
               connectionId: connection.id,
@@ -570,6 +575,24 @@ export class ExternalTasksService {
               lastSyncedAt: new Date(),
               providerMetadata: task.providerMetadata,
               organizationId,
+            }).onConflictDoUpdate({
+              target: [externalTasks.connectionId, externalTasks.externalId],
+              set: {
+                title: task.title,
+                description: task.description,
+                status: task.status,
+                priority: task.priority,
+                assigneeExternalId: task.assigneeExternalId,
+                assigneeName: task.assigneeName,
+                assigneeAvatarUrl: task.assigneeAvatarUrl,
+                dueDate: task.dueDate,
+                projectId: task.projectId ?? null,
+                projectName: task.projectName ?? null,
+                externalUpdatedAt: task.externalUpdatedAt,
+                lastSyncedAt: new Date(),
+                syncVersion: sql`${externalTasks.syncVersion} + 1`,
+                providerMetadata: task.providerMetadata,
+              },
             }).returning();
             if (created) {
               void this.publishTaskBlockerSignal(organizationId, created.id, null, task).catch(
@@ -582,8 +605,9 @@ export class ExternalTasksService {
             result.created++;
           }
         } catch (error) {
-          const msg = error instanceof Error ? error.message : 'Unknown error';
-          result.errors.push(`Task ${task.externalKey}: ${msg}`);
+          const { userMessage, logDetail } = describeSyncTaskError(error);
+          this.logger.error(`Failed to upsert task ${task.externalKey}: ${logDetail}`);
+          result.errors.push(`Task ${task.externalKey}: ${userMessage}`);
         }
       }
 
@@ -596,10 +620,10 @@ export class ExternalTasksService {
         this.logger.warn(summary);
       }
     } catch (error) {
-      const msg = error instanceof Error ? error.message : 'Unknown error';
-      result.errors.push(`Sync failed: ${msg}`);
-      this.logger.error(`Sync failed: ${msg}`);
-      await this.recordSyncFailure(connection.id, msg);
+      const { userMessage, logDetail } = describeSyncTaskError(error);
+      result.errors.push(`Sync failed: ${userMessage}`);
+      this.logger.error(`Sync failed: ${logDetail}`);
+      await this.recordSyncFailure(connection.id, `Sync failed: ${userMessage}`);
     }
 
     return result;
