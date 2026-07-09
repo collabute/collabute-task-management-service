@@ -9,7 +9,7 @@ import {
 } from '../database/schema';
 import { ExternalTasksService } from '../external-tasks/external-tasks.service';
 import { ContextPublisherService } from '../context-graph/context-publisher.service';
-import { InboxClient } from '../common';
+import { GatewayMemoryClient, InboxClient, type TrustOutcome } from '../common';
 import { LinearUserMatcherService } from '../linear/linear-user-matcher.service';
 import { NotificationGeneratorService } from './notification-generator.service';
 import type {
@@ -29,6 +29,7 @@ export class SuggestionExecutorService {
     private readonly inboxClient: InboxClient,
     private readonly linearUserMatcher: LinearUserMatcherService,
     private readonly notificationGenerator: NotificationGeneratorService,
+    private readonly gatewayMemory: GatewayMemoryClient,
   ) {}
 
   async approve(input: ApproveSuggestionInput): Promise<SuggestionExecutionResult> {
@@ -76,6 +77,18 @@ export class SuggestionExecutorService {
     await this.updateStatus(input.suggestionId, 'APPROVED', finalStatus, input.userId, 'executed', {
       result,
     });
+
+    if (result.success) {
+      await this.recordTrustOutcome(
+        suggestion,
+        input.userId,
+        this.getApprovalTrustOutcome(suggestion, input.modifications),
+        {
+          modificationCount: this.countApprovalModificationFields(suggestion, input.modifications),
+          executedExternalTask: Boolean(result.externalTaskId),
+        },
+      );
+    }
 
     // Publish context event for graph storage
     const modifications = input.modifications;
@@ -150,6 +163,10 @@ export class SuggestionExecutorService {
       'REJECTED',
       { reason: input.reason },
     );
+
+    await this.recordTrustOutcome(suggestion, input.userId, 'dismissed', {
+      rejectionProvided: Boolean(input.reason?.trim()),
+    });
 
     // Publish context event for graph storage
     void this.contextPublisher.publishSuggestionReviewed({
@@ -461,6 +478,64 @@ export class SuggestionExecutorService {
         }`,
       );
     }
+  }
+
+  private async recordTrustOutcome(
+    suggestion: typeof taskSuggestions.$inferSelect,
+    userId: string,
+    outcome: TrustOutcome,
+    metadata: Record<string, unknown> = {},
+  ): Promise<void> {
+    await this.gatewayMemory.recordTrustOutcome({
+      userId,
+      organizationId: suggestion.organizationId,
+      outcome,
+      actionKind: `task_suggestion.${suggestion.type.toLowerCase()}`,
+      surface: 'task_suggestions',
+      toolRisk: 'mutate_external',
+      provider: suggestion.providerType ?? undefined,
+      targetType: 'task_suggestion',
+      targetId: suggestion.id,
+      autoExecuted: false,
+      metadata: {
+        suggestionType: suggestion.type,
+        sourceType: suggestion.sourceType,
+        revisionCount: suggestion.revisionCount ?? 0,
+        ...metadata,
+      },
+    });
+  }
+
+  private getApprovalTrustOutcome(
+    suggestion: typeof taskSuggestions.$inferSelect,
+    modifications: ApproveSuggestionInput['modifications'] | undefined,
+  ): TrustOutcome {
+    if ((suggestion.revisionCount ?? 0) > 0) {
+      return 'edited';
+    }
+
+    return this.countApprovalModificationFields(suggestion, modifications) > 0
+      ? 'edited'
+      : 'accepted';
+  }
+
+  private countApprovalModificationFields(
+    suggestion: typeof taskSuggestions.$inferSelect,
+    modifications: ApproveSuggestionInput['modifications'] | undefined,
+  ): number {
+    if (!modifications) {
+      return 0;
+    }
+
+    return [
+      !!modifications.title && modifications.title !== suggestion.suggestedTitle,
+      !!modifications.description && modifications.description !== suggestion.suggestedDescription,
+      !!modifications.priority && modifications.priority !== suggestion.suggestedPriority,
+      !!modifications.dueDate &&
+        modifications.dueDate?.getTime() !== suggestion.suggestedDueDate?.getTime(),
+      !!modifications.assigneeId &&
+        modifications.assigneeId !== suggestion.suggestedAssigneeLinearId,
+    ].filter(Boolean).length;
   }
 
   private async resolveFinalAssigneeUserId(

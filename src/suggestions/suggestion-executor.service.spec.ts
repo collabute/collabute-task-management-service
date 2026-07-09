@@ -137,6 +137,9 @@ describe('SuggestionExecutorService', () => {
     const notificationGenerator = {
       generateTaskUpdateNotification: jest.fn(),
     };
+    const gatewayMemory = {
+      recordTrustOutcome: jest.fn().mockResolvedValue({ recorded: 1 }),
+    };
     const service = new SuggestionExecutorService(
       drizzle as never,
       externalTasks as never,
@@ -144,9 +147,16 @@ describe('SuggestionExecutorService', () => {
       inboxClient as never,
       linearUserMatcher as never,
       notificationGenerator as never,
+      gatewayMemory as never,
     );
 
-    drizzle.mocks.selectLimit.mockResolvedValue([createSuggestion()]);
+    drizzle.mocks.selectLimit.mockResolvedValue([
+      createSuggestion({
+        revisionCount: 0,
+        lastModifiedAt: null,
+        lastModificationPrompt: null,
+      }),
+    ]);
 
     const result = await service.approve({
       suggestionId: 'sug_123',
@@ -172,6 +182,25 @@ describe('SuggestionExecutorService', () => {
         assigneeUserId: 'user_assignee_123',
       }),
     );
+    expect(gatewayMemory.recordTrustOutcome).toHaveBeenCalledWith({
+      userId: 'user_123',
+      organizationId: 'org_123',
+      outcome: 'accepted',
+      actionKind: 'task_suggestion.create_task',
+      surface: 'task_suggestions',
+      toolRisk: 'mutate_external',
+      provider: 'LINEAR',
+      targetType: 'task_suggestion',
+      targetId: 'sug_123',
+      autoExecuted: false,
+      metadata: {
+        suggestionType: 'CREATE_TASK',
+        sourceType: 'meeting',
+        revisionCount: 0,
+        modificationCount: 0,
+        executedExternalTask: true,
+      },
+    });
     expect(drizzle.mocks.insertValues.mock.calls[0][0]).toEqual(
       expect.objectContaining({
         originalAssigneeId: 'user_assignee_123',
@@ -230,6 +259,9 @@ describe('SuggestionExecutorService', () => {
     const notificationGenerator = {
       generateTaskUpdateNotification: jest.fn(),
     };
+    const gatewayMemory = {
+      recordTrustOutcome: jest.fn().mockResolvedValue({ recorded: 1 }),
+    };
     const service = new SuggestionExecutorService(
       drizzle as never,
       externalTasks as never,
@@ -237,6 +269,7 @@ describe('SuggestionExecutorService', () => {
       inboxClient as never,
       linearUserMatcher as never,
       notificationGenerator as never,
+      gatewayMemory as never,
     );
 
     drizzle.mocks.selectLimit.mockResolvedValue([createSuggestion()]);
@@ -273,6 +306,79 @@ describe('SuggestionExecutorService', () => {
         modifications: expect.objectContaining({
           assigneeModified: true,
         }),
+      }),
+    );
+    expect(gatewayMemory.recordTrustOutcome).toHaveBeenCalledWith(
+      expect.objectContaining({
+        outcome: 'edited',
+        metadata: expect.objectContaining({
+          modificationCount: 1,
+        }),
+      }),
+    );
+  });
+
+  it('records dismissed trust outcomes when rejecting suggestions', async () => {
+    const drizzle = createDbMock();
+    const externalTasks = {
+      getProviderForSuggestion: jest.fn(),
+    };
+    const contextPublisher = {
+      publishSuggestionReviewed: jest.fn().mockResolvedValue(undefined),
+    };
+    const inboxClient = {
+      isAvailable: jest.fn().mockReturnValue(false),
+    };
+    const linearUserMatcher = {
+      findPlatformUserByLinearUser: jest.fn(),
+    };
+    const notificationGenerator = {
+      generateTaskUpdateNotification: jest.fn(),
+    };
+    const gatewayMemory = {
+      recordTrustOutcome: jest.fn().mockResolvedValue({ recorded: 1 }),
+    };
+    const service = new SuggestionExecutorService(
+      drizzle as never,
+      externalTasks as never,
+      contextPublisher as never,
+      inboxClient as never,
+      linearUserMatcher as never,
+      notificationGenerator as never,
+      gatewayMemory as never,
+    );
+
+    drizzle.mocks.selectLimit.mockResolvedValue([createSuggestion({ revisionCount: 0 })]);
+
+    await service.reject({
+      suggestionId: 'sug_123',
+      userId: 'user_123',
+      organizationId: 'org_123',
+      reason: 'Not needed',
+    });
+
+    expect(gatewayMemory.recordTrustOutcome).toHaveBeenCalledWith({
+      userId: 'user_123',
+      organizationId: 'org_123',
+      outcome: 'dismissed',
+      actionKind: 'task_suggestion.create_task',
+      surface: 'task_suggestions',
+      toolRisk: 'mutate_external',
+      provider: 'LINEAR',
+      targetType: 'task_suggestion',
+      targetId: 'sug_123',
+      autoExecuted: false,
+      metadata: {
+        suggestionType: 'CREATE_TASK',
+        sourceType: 'meeting',
+        revisionCount: 0,
+        rejectionProvided: true,
+      },
+    });
+    expect(contextPublisher.publishSuggestionReviewed).toHaveBeenCalledWith(
+      expect.objectContaining({
+        action: 'rejected',
+        rejectionReason: 'Not needed',
       }),
     );
   });
