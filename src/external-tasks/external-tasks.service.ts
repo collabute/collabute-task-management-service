@@ -50,7 +50,6 @@ import type {
   NormalizedTask,
   TaskProviderType,
   ProviderConnectionConfig,
-  ListTasksOptions,
   NormalizedTaskStatus,
   NormalizedTaskPriority,
   TaskProvider,
@@ -463,6 +462,79 @@ export class ExternalTasksService {
   }
 
   /**
+   * Persist a provider response in the Collabute task cache and return its
+   * canonical internal identity. Suggestion execution talks to the selected
+   * provider connection directly, so it must do this before emitting links to
+   * `/api/external-tasks/:id`.
+   */
+  async cacheProviderTask(
+    organizationId: string,
+    connection: TaskProviderConnection,
+    task: NormalizedTask,
+  ): Promise<ExternalTask> {
+    const lastSyncedAt = new Date();
+    const [cached] = await this.drizzle.db
+      .insert(externalTasks)
+      .values({
+        providerType: connection.providerType,
+        connectionId: connection.id,
+        externalId: task.externalId,
+        externalKey: task.externalKey,
+        externalUrl: task.externalUrl,
+        title: task.title,
+        description: task.description,
+        status: task.status,
+        priority: task.priority,
+        assigneeUserId: task.assigneeUserId,
+        assigneeExternalId: task.assigneeExternalId,
+        assigneeName: task.assigneeName,
+        assigneeAvatarUrl: task.assigneeAvatarUrl,
+        reporterExternalId: task.reporterExternalId,
+        dueDate: task.dueDate,
+        projectId: task.projectId ?? null,
+        projectName: task.projectName ?? null,
+        providerMetadata: task.providerMetadata,
+        syncDirection: 'outbound',
+        lastSyncedAt,
+        externalCreatedAt: task.externalCreatedAt,
+        externalUpdatedAt: task.externalUpdatedAt,
+        organizationId,
+      })
+      .onConflictDoUpdate({
+        target: [externalTasks.connectionId, externalTasks.externalId],
+        set: {
+          externalKey: task.externalKey,
+          externalUrl: task.externalUrl,
+          title: task.title,
+          description: task.description,
+          status: task.status,
+          priority: task.priority,
+          assigneeUserId: task.assigneeUserId,
+          assigneeExternalId: task.assigneeExternalId,
+          assigneeName: task.assigneeName,
+          assigneeAvatarUrl: task.assigneeAvatarUrl,
+          reporterExternalId: task.reporterExternalId,
+          dueDate: task.dueDate,
+          projectId: task.projectId ?? null,
+          projectName: task.projectName ?? null,
+          providerMetadata: task.providerMetadata,
+          syncDirection: 'outbound',
+          lastSyncedAt,
+          externalCreatedAt: task.externalCreatedAt,
+          externalUpdatedAt: task.externalUpdatedAt,
+          syncVersion: sql`${externalTasks.syncVersion} + 1`,
+        },
+      })
+      .returning();
+
+    if (!cached) {
+      throw new InternalServerErrorException('Failed to cache provider task');
+    }
+
+    return cached;
+  }
+
+  /**
    * Sync tasks from provider to local cache
    */
   async syncFromProvider(
@@ -554,30 +626,14 @@ export class ExternalTasksService {
             // concurrently running sync can insert the same task between the
             // existence check above and this write. Conflicting on
             // (connection_id, external_id) folds that race into an update.
-            const [created] = await this.drizzle.db.insert(externalTasks).values({
-              providerType,
-              connectionId: connection.id,
-              externalId: task.externalId,
-              externalKey: task.externalKey,
-              externalUrl: task.externalUrl,
-              title: task.title,
-              description: task.description,
-              status: task.status,
-              priority: task.priority,
-              assigneeExternalId: task.assigneeExternalId,
-              assigneeName: task.assigneeName,
-              assigneeAvatarUrl: task.assigneeAvatarUrl,
-              dueDate: task.dueDate,
-              projectId: task.projectId ?? null,
-              projectName: task.projectName ?? null,
-              externalCreatedAt: task.externalCreatedAt,
-              externalUpdatedAt: task.externalUpdatedAt,
-              lastSyncedAt: new Date(),
-              providerMetadata: task.providerMetadata,
-              organizationId,
-            }).onConflictDoUpdate({
-              target: [externalTasks.connectionId, externalTasks.externalId],
-              set: {
+            const [created] = await this.drizzle.db
+              .insert(externalTasks)
+              .values({
+                providerType,
+                connectionId: connection.id,
+                externalId: task.externalId,
+                externalKey: task.externalKey,
+                externalUrl: task.externalUrl,
                 title: task.title,
                 description: task.description,
                 status: task.status,
@@ -588,12 +644,32 @@ export class ExternalTasksService {
                 dueDate: task.dueDate,
                 projectId: task.projectId ?? null,
                 projectName: task.projectName ?? null,
+                externalCreatedAt: task.externalCreatedAt,
                 externalUpdatedAt: task.externalUpdatedAt,
                 lastSyncedAt: new Date(),
-                syncVersion: sql`${externalTasks.syncVersion} + 1`,
                 providerMetadata: task.providerMetadata,
-              },
-            }).returning();
+                organizationId,
+              })
+              .onConflictDoUpdate({
+                target: [externalTasks.connectionId, externalTasks.externalId],
+                set: {
+                  title: task.title,
+                  description: task.description,
+                  status: task.status,
+                  priority: task.priority,
+                  assigneeExternalId: task.assigneeExternalId,
+                  assigneeName: task.assigneeName,
+                  assigneeAvatarUrl: task.assigneeAvatarUrl,
+                  dueDate: task.dueDate,
+                  projectId: task.projectId ?? null,
+                  projectName: task.projectName ?? null,
+                  externalUpdatedAt: task.externalUpdatedAt,
+                  lastSyncedAt: new Date(),
+                  syncVersion: sql`${externalTasks.syncVersion} + 1`,
+                  providerMetadata: task.providerMetadata,
+                },
+              })
+              .returning();
             if (created) {
               void this.publishTaskBlockerSignal(organizationId, created.id, null, task).catch(
                 (err) =>
@@ -713,7 +789,8 @@ export class ExternalTasksService {
   ): Promise<void> {
     if (!shouldPublishBlockerTransition(previous, task)) return;
 
-    const severity = task.priority === 'URGENT' ? 'urgent' : task.priority === 'HIGH' ? 'high' : 'medium';
+    const severity =
+      task.priority === 'URGENT' ? 'urgent' : task.priority === 'HIGH' ? 'high' : 'medium';
     const evidenceSnippet = `${task.externalKey}: ${task.title}`.slice(0, 220);
     await this.contextPublisher.publishBlockerSignal({
       id: `task_blocker_${taskId}`,
@@ -867,7 +944,9 @@ export class ExternalTasksService {
       if (response && typeof response === 'object') {
         const body = response as Record<string, unknown>;
         const nestedError =
-          body.error && typeof body.error === 'object' ? (body.error as Record<string, unknown>) : null;
+          body.error && typeof body.error === 'object'
+            ? (body.error as Record<string, unknown>)
+            : null;
         const message =
           (typeof body.message === 'string' ? body.message : undefined) ??
           (typeof nestedError?.message === 'string' ? nestedError.message : undefined) ??

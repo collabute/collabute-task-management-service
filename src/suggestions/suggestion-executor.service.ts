@@ -6,8 +6,10 @@ import {
   suggestionAuditLog,
   suggestionFeedback,
   type SuggestionStatus,
+  type TaskProviderConnection,
 } from '../database/schema';
 import { ExternalTasksService } from '../external-tasks/external-tasks.service';
+import type { NormalizedTask } from '../providers/types';
 import { ContextPublisherService } from '../context-graph/context-publisher.service';
 import { GatewayMemoryClient, InboxClient, type TrustOutcome } from '../common';
 import { LinearUserMatcherService } from '../linear/linear-user-matcher.service';
@@ -57,6 +59,7 @@ export class SuggestionExecutorService {
     // Create inbox notification (TASK_APPROVED) after successful execution
     if (
       result.success &&
+      result.internalTaskId &&
       result.externalTaskId &&
       result.externalTaskKey &&
       this.inboxClient.isAvailable()
@@ -65,6 +68,7 @@ export class SuggestionExecutorService {
       void this.createTaskApprovedInboxNotification(
         input.userId,
         suggestion.organizationId,
+        result.internalTaskId,
         result.externalTaskId,
         result.externalTaskKey,
         title,
@@ -230,11 +234,17 @@ export class SuggestionExecutorService {
             dueDate: input.modifications?.dueDate ?? suggestion.suggestedDueDate ?? undefined,
             projectId,
           });
+          const internalTaskId = await this.linkExecutedProviderTask(
+            suggestion.organizationId,
+            connection,
+            created,
+          );
 
           this.logger.log(`Created task ${created.externalKey} from suggestion ${suggestion.id}`);
 
           return {
             success: true,
+            ...(internalTaskId ? { internalTaskId } : {}),
             externalTaskId: created.externalId,
             externalTaskKey: created.externalKey,
           };
@@ -275,11 +285,17 @@ export class SuggestionExecutorService {
           }
 
           const updated = await provider.updateTask(suggestion.targetExternalTaskId, updates);
+          const internalTaskId = await this.linkExecutedProviderTask(
+            suggestion.organizationId,
+            connection,
+            updated,
+          );
 
           this.logger.log(`Updated task ${updated.externalKey} from suggestion ${suggestion.id}`);
 
           return {
             success: true,
+            ...(internalTaskId ? { internalTaskId } : {}),
             externalTaskId: updated.externalId,
             externalTaskKey: updated.externalKey,
           };
@@ -298,6 +314,43 @@ export class SuggestionExecutorService {
         success: false,
         error: message,
       };
+    }
+  }
+
+  /**
+   * Link a completed provider mutation to Collabute's canonical task row.
+   * A cache outage must not turn an already-completed external mutation into
+   * a retryable failure (CREATE retries could duplicate the provider task).
+   */
+  private async linkExecutedProviderTask(
+    organizationId: string,
+    connection: TaskProviderConnection,
+    task: NormalizedTask,
+  ): Promise<string | undefined> {
+    try {
+      const cached = await this.externalTasks.cacheProviderTask(organizationId, connection, task);
+      return cached.id;
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      this.logger.error(
+        `Provider task ${task.externalKey} succeeded but canonical cache linkage failed: ${message}`,
+        error instanceof Error ? error.stack : undefined,
+      );
+
+      // Reconciliation is deliberately fire-and-forget: the provider mutation
+      // is already complete and its execution outcome must remain successful.
+      void this.externalTasks
+        .syncFromProvider(organizationId, connection.providerType, {
+          projectId: task.projectId,
+          fullSync: false,
+        })
+        .catch((syncError) =>
+          this.logger.warn(
+            `Failed to schedule reconciliation for provider task ${task.externalKey}: ${syncError instanceof Error ? syncError.message : String(syncError)}`,
+          ),
+        );
+
+      return undefined;
     }
   }
 
@@ -357,6 +410,7 @@ export class SuggestionExecutorService {
   private async createTaskApprovedInboxNotification(
     userId: string,
     organizationId: string,
+    internalTaskId: string,
     externalTaskId: string,
     externalTaskKey: string,
     taskTitle: string,
@@ -378,8 +432,13 @@ export class SuggestionExecutorService {
         title: content.title,
         description: content.description,
         sourceType: 'EXTERNAL_TASK',
-        sourceId: externalTaskId,
+        sourceId: internalTaskId,
         actionUrl: undefined, // Could link to Linear if we have URL
+        metadata: {
+          providerExternalTaskId: externalTaskId,
+          providerExternalTaskKey: externalTaskKey,
+          providerName,
+        },
       });
     } catch (error) {
       this.logger.warn('Failed to create task approved inbox notification', error);
