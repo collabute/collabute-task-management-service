@@ -81,6 +81,14 @@ export const providerUserMappings = pgTable(
       table.userId,
       table.connectionId,
     ),
+    // One provider identity maps to exactly one Collabute user per connection —
+    // without this, heuristic user-matching can map two Collabute accounts to
+    // the same provider user and fan every task notification out in duplicate.
+    // (Constraint owned by collabute-gateway; added there in migration 0068.)
+    connectionProviderUserUnique: unique('provider_user_mappings_connection_provider_user').on(
+      table.connectionId,
+      table.providerUserId,
+    ),
   }),
 );
 

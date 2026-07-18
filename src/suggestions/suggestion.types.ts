@@ -120,6 +120,9 @@ export interface AISuggestion {
 
 export interface SuggestionExecutionResult {
   success: boolean;
+  /** Internal external_tasks.id used by Collabute detail routes. */
+  internalTaskId?: string;
+  /** Provider-owned task identifier (for example, a Linear issue UUID). */
   externalTaskId?: string;
   externalTaskKey?: string;
   error?: string;

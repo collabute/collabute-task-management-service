@@ -28,6 +28,9 @@ function createSuggestionDetails(
     confidence: 0.88,
     sourceType: 'meeting',
     sourceMeetingId: 'meeting_123',
+    sourceSegmentId: null,
+    sourceStartTime: null,
+    sourceEndTime: null,
     sourceContext: 'Ship the release by tomorrow.',
     suggestedTitle: 'Ship release by April 20',
     suggestedDescription: 'Prepare the release notes and ship it.',
@@ -181,9 +184,7 @@ describe('SuggestionsController modify endpoints', () => {
   });
 
   it('propagates not found errors from the modifier service', async () => {
-    modifierService.modify.mockRejectedValue(
-      new NotFoundException('Suggestion sug_123 not found'),
-    );
+    modifierService.modify.mockRejectedValue(new NotFoundException('Suggestion sug_123 not found'));
 
     await expect(
       controller.modify('sug_123', currentUser, {
@@ -201,9 +202,7 @@ describe('SuggestionsController modify endpoints', () => {
       controller.modify('sug_123', currentUser, {
         prompt: 'Change the title',
       }),
-    ).rejects.toThrow(
-      new ConflictException('Suggestion is not pending (status: APPROVED)'),
-    );
+    ).rejects.toThrow(new ConflictException('Suggestion is not pending (status: APPROVED)'));
   });
 
   it('propagates AI availability failures', async () => {

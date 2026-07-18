@@ -33,3 +33,7 @@ coverage/
 # Drizzle
 drizzle/meta/
 
+
+# Local git worktrees and scratch state
+.worktrees/
+.superpowers/

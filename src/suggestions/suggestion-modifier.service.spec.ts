@@ -57,6 +57,7 @@ function createSuggestion(
     status: 'PENDING',
     sourceType: 'meeting',
     sourceMeetingId: 'meeting_123',
+    sourceSegmentId: null,
     sourceContext: 'Ship the release by tomorrow.',
     title: 'Create release task',
     description: 'AI suggested task',
@@ -114,6 +115,9 @@ function createSuggestionDetails(
     confidence: 0.88,
     sourceType: 'meeting',
     sourceMeetingId: 'meeting_123',
+    sourceSegmentId: null,
+    sourceStartTime: null,
+    sourceEndTime: null,
     sourceContext: 'Ship the release by tomorrow.',
     suggestedTitle: 'Ship release',
     suggestedDescription: 'Prepare the release notes and ship it.',
@@ -176,15 +180,12 @@ describe('SuggestionModifierService', () => {
   beforeAll(async () => {
     ({ SuggestionModifierService } = await import('./suggestion-modifier.service'));
     ({ LinearTeamRosterLoader } = await import('./linear-team-roster.loader'));
-    ({ SuggestionAssigneeResolutionService } = await import(
-      './suggestion-assignee-resolution.service'
-    ));
-    ({ SuggestionModificationPlanApplier } = await import(
-      './suggestion-modification-plan-applier'
-    ));
-    ({ SuggestionModificationPlanGeneratorService } = await import(
-      './suggestion-modification-plan-generator.service'
-    ));
+    ({ SuggestionAssigneeResolutionService } =
+      await import('./suggestion-assignee-resolution.service'));
+    ({ SuggestionModificationPlanApplier } =
+      await import('./suggestion-modification-plan-applier'));
+    ({ SuggestionModificationPlanGeneratorService } =
+      await import('./suggestion-modification-plan-generator.service'));
   });
 
   beforeEach(() => {
@@ -227,10 +228,7 @@ describe('SuggestionModifierService', () => {
       linearUserMatcher as never,
       rosterLoader,
     );
-    const planApplier = new SuggestionModificationPlanApplier(
-      assigneeResolution,
-      rosterLoader,
-    );
+    const planApplier = new SuggestionModificationPlanApplier(assigneeResolution, rosterLoader);
     const planGenerator = new SuggestionModificationPlanGeneratorService(aiService as never);
 
     service = new SuggestionModifierService(
@@ -326,7 +324,11 @@ describe('SuggestionModifierService', () => {
     });
 
     drizzle.mocks.selectLimit
-      .mockRejectedValueOnce(new Error('Failed query: select from "task_suggestions"'))
+      .mockRejectedValueOnce(
+        Object.assign(new Error('connection reset while loading task_suggestions'), {
+          code: 'ECONNRESET',
+        }),
+      )
       .mockResolvedValueOnce([suggestion]);
     aiService.generateStructuredOutput.mockResolvedValue({
       title: { op: 'set', value: 'Ship release by April 20' },
@@ -586,9 +588,7 @@ describe('SuggestionModifierService', () => {
       prompt: 'Assign this to me',
     });
 
-    expect(
-      linearUserMatcher.findCachedLinearIdentityByPlatformUser,
-    ).toHaveBeenCalledWith(
+    expect(linearUserMatcher.findCachedLinearIdentityByPlatformUser).toHaveBeenCalledWith(
       'org_123',
       'user_123',
     );
@@ -761,9 +761,7 @@ describe('SuggestionModifierService', () => {
         organizationId: 'org_123',
         prompt: 'Change the title',
       }),
-    ).rejects.toThrow(
-      new ConflictException('Suggestion is not pending (status: APPROVED)'),
-    );
+    ).rejects.toThrow(new ConflictException('Suggestion is not pending (status: APPROVED)'));
   });
 
   it('rejects missing suggestions', async () => {
@@ -841,7 +839,7 @@ describe('SuggestionModifierService', () => {
       suggestionId: 'sug_123',
       userId: 'user_123',
       organizationId: 'org_123',
-      prompt: "Assign it to John Example",
+      prompt: 'Assign it to John Example',
     });
 
     expect(drizzle.mocks.updateSet).toHaveBeenCalledWith(
@@ -903,6 +901,8 @@ describe('SuggestionModifierService', () => {
         organizationId: 'org_123',
         prompt: 'Move the due date to sometime after launch',
       }),
-    ).rejects.toThrow(new BadRequestException('Unable to resolve due date "sometime after launch"'));
+    ).rejects.toThrow(
+      new BadRequestException('Unable to resolve due date "sometime after launch"'),
+    );
   });
 });

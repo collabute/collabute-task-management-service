@@ -6,7 +6,21 @@ import {
   Logger,
   NotFoundException,
 } from '@nestjs/common';
-import { eq, and, desc, sql, gte, or, isNotNull, notInArray } from 'drizzle-orm';
+import {
+  eq,
+  and,
+  asc,
+  desc,
+  sql,
+  gte,
+  lte,
+  lt,
+  or,
+  isNotNull,
+  isNull,
+  notInArray,
+  inArray,
+} from 'drizzle-orm';
 import { DrizzleService } from '../database';
 import {
   externalTasks,
@@ -28,6 +42,7 @@ import {
   type ExternalTaskSyncStatus,
 } from './external-task-sync-status.util';
 import {
+  describeSyncTaskError,
   shouldPersistSyncSuccess,
   summarizeSyncErrors,
 } from './external-task-sync-outcome.util';
@@ -35,7 +50,6 @@ import type {
   NormalizedTask,
   TaskProviderType,
   ProviderConnectionConfig,
-  ListTasksOptions,
   NormalizedTaskStatus,
   NormalizedTaskPriority,
   TaskProvider,
@@ -55,10 +69,28 @@ export interface SyncResult {
 
 export type { ExternalTaskSyncStatus } from './external-task-sync-status.util';
 
+export interface TaskReminderCandidate {
+  task: ExternalTask;
+  userId: string;
+}
+
 export const EXTERNAL_TASK_LIST_DEFAULT_LIMIT = 100;
 export const EXTERNAL_TASK_LIST_MAX_LIMIT = 200;
 
 const SYNC_ERROR_MAX_LENGTH = 500;
+
+/**
+ * Overdue reminders only consider tasks that went overdue within this many
+ * days. Without a floor, the first cron run after `overdueReminderSentAt`
+ * was introduced would treat every historically-overdue task across every
+ * org as "needs a reminder" and blast a backlog of emails at once. Tasks
+ * overdue longer than this are treated as already-stale/abandoned and are
+ * deliberately excluded, not a precision bug to fix further.
+ */
+const OVERDUE_LOOKBACK_DAYS = 30;
+
+/** Default cap on rows returned per reminder-query run (see REMINDER queries below). */
+const REMINDER_QUERY_DEFAULT_LIMIT = 50;
 
 import type { LinearTokenSource } from '../common';
 import { JiraTokenService } from '../common';
@@ -430,6 +462,79 @@ export class ExternalTasksService {
   }
 
   /**
+   * Persist a provider response in the Collabute task cache and return its
+   * canonical internal identity. Suggestion execution talks to the selected
+   * provider connection directly, so it must do this before emitting links to
+   * `/api/external-tasks/:id`.
+   */
+  async cacheProviderTask(
+    organizationId: string,
+    connection: TaskProviderConnection,
+    task: NormalizedTask,
+  ): Promise<ExternalTask> {
+    const lastSyncedAt = new Date();
+    const [cached] = await this.drizzle.db
+      .insert(externalTasks)
+      .values({
+        providerType: connection.providerType,
+        connectionId: connection.id,
+        externalId: task.externalId,
+        externalKey: task.externalKey,
+        externalUrl: task.externalUrl,
+        title: task.title,
+        description: task.description,
+        status: task.status,
+        priority: task.priority,
+        assigneeUserId: task.assigneeUserId,
+        assigneeExternalId: task.assigneeExternalId,
+        assigneeName: task.assigneeName,
+        assigneeAvatarUrl: task.assigneeAvatarUrl,
+        reporterExternalId: task.reporterExternalId,
+        dueDate: task.dueDate,
+        projectId: task.projectId ?? null,
+        projectName: task.projectName ?? null,
+        providerMetadata: task.providerMetadata,
+        syncDirection: 'outbound',
+        lastSyncedAt,
+        externalCreatedAt: task.externalCreatedAt,
+        externalUpdatedAt: task.externalUpdatedAt,
+        organizationId,
+      })
+      .onConflictDoUpdate({
+        target: [externalTasks.connectionId, externalTasks.externalId],
+        set: {
+          externalKey: task.externalKey,
+          externalUrl: task.externalUrl,
+          title: task.title,
+          description: task.description,
+          status: task.status,
+          priority: task.priority,
+          assigneeUserId: task.assigneeUserId,
+          assigneeExternalId: task.assigneeExternalId,
+          assigneeName: task.assigneeName,
+          assigneeAvatarUrl: task.assigneeAvatarUrl,
+          reporterExternalId: task.reporterExternalId,
+          dueDate: task.dueDate,
+          projectId: task.projectId ?? null,
+          projectName: task.projectName ?? null,
+          providerMetadata: task.providerMetadata,
+          syncDirection: 'outbound',
+          lastSyncedAt,
+          externalCreatedAt: task.externalCreatedAt,
+          externalUpdatedAt: task.externalUpdatedAt,
+          syncVersion: sql`${externalTasks.syncVersion} + 1`,
+        },
+      })
+      .returning();
+
+    if (!cached) {
+      throw new InternalServerErrorException('Failed to cache provider task');
+    }
+
+    return cached;
+  }
+
+  /**
    * Sync tasks from provider to local cache
    */
   async syncFromProvider(
@@ -517,28 +622,54 @@ export class ExternalTasksService {
               .where(eq(externalTasks.id, existing.id));
             result.updated++;
           } else {
-            const [created] = await this.drizzle.db.insert(externalTasks).values({
-              providerType,
-              connectionId: connection.id,
-              externalId: task.externalId,
-              externalKey: task.externalKey,
-              externalUrl: task.externalUrl,
-              title: task.title,
-              description: task.description,
-              status: task.status,
-              priority: task.priority,
-              assigneeExternalId: task.assigneeExternalId,
-              assigneeName: task.assigneeName,
-              assigneeAvatarUrl: task.assigneeAvatarUrl,
-              dueDate: task.dueDate,
-              projectId: task.projectId ?? null,
-              projectName: task.projectName ?? null,
-              externalCreatedAt: task.externalCreatedAt,
-              externalUpdatedAt: task.externalUpdatedAt,
-              lastSyncedAt: new Date(),
-              providerMetadata: task.providerMetadata,
-              organizationId,
-            }).returning();
+            // Upsert instead of plain insert: a webhook handler or a
+            // concurrently running sync can insert the same task between the
+            // existence check above and this write. Conflicting on
+            // (connection_id, external_id) folds that race into an update.
+            const [created] = await this.drizzle.db
+              .insert(externalTasks)
+              .values({
+                providerType,
+                connectionId: connection.id,
+                externalId: task.externalId,
+                externalKey: task.externalKey,
+                externalUrl: task.externalUrl,
+                title: task.title,
+                description: task.description,
+                status: task.status,
+                priority: task.priority,
+                assigneeExternalId: task.assigneeExternalId,
+                assigneeName: task.assigneeName,
+                assigneeAvatarUrl: task.assigneeAvatarUrl,
+                dueDate: task.dueDate,
+                projectId: task.projectId ?? null,
+                projectName: task.projectName ?? null,
+                externalCreatedAt: task.externalCreatedAt,
+                externalUpdatedAt: task.externalUpdatedAt,
+                lastSyncedAt: new Date(),
+                providerMetadata: task.providerMetadata,
+                organizationId,
+              })
+              .onConflictDoUpdate({
+                target: [externalTasks.connectionId, externalTasks.externalId],
+                set: {
+                  title: task.title,
+                  description: task.description,
+                  status: task.status,
+                  priority: task.priority,
+                  assigneeExternalId: task.assigneeExternalId,
+                  assigneeName: task.assigneeName,
+                  assigneeAvatarUrl: task.assigneeAvatarUrl,
+                  dueDate: task.dueDate,
+                  projectId: task.projectId ?? null,
+                  projectName: task.projectName ?? null,
+                  externalUpdatedAt: task.externalUpdatedAt,
+                  lastSyncedAt: new Date(),
+                  syncVersion: sql`${externalTasks.syncVersion} + 1`,
+                  providerMetadata: task.providerMetadata,
+                },
+              })
+              .returning();
             if (created) {
               void this.publishTaskBlockerSignal(organizationId, created.id, null, task).catch(
                 (err) =>
@@ -550,8 +681,9 @@ export class ExternalTasksService {
             result.created++;
           }
         } catch (error) {
-          const msg = error instanceof Error ? error.message : 'Unknown error';
-          result.errors.push(`Task ${task.externalKey}: ${msg}`);
+          const { userMessage, logDetail } = describeSyncTaskError(error);
+          this.logger.error(`Failed to upsert task ${task.externalKey}: ${logDetail}`);
+          result.errors.push(`Task ${task.externalKey}: ${userMessage}`);
         }
       }
 
@@ -564,10 +696,10 @@ export class ExternalTasksService {
         this.logger.warn(summary);
       }
     } catch (error) {
-      const msg = error instanceof Error ? error.message : 'Unknown error';
-      result.errors.push(`Sync failed: ${msg}`);
-      this.logger.error(`Sync failed: ${msg}`);
-      await this.recordSyncFailure(connection.id, msg);
+      const { userMessage, logDetail } = describeSyncTaskError(error);
+      result.errors.push(`Sync failed: ${userMessage}`);
+      this.logger.error(`Sync failed: ${logDetail}`);
+      await this.recordSyncFailure(connection.id, `Sync failed: ${userMessage}`);
     }
 
     return result;
@@ -657,7 +789,8 @@ export class ExternalTasksService {
   ): Promise<void> {
     if (!shouldPublishBlockerTransition(previous, task)) return;
 
-    const severity = task.priority === 'URGENT' ? 'urgent' : task.priority === 'HIGH' ? 'high' : 'medium';
+    const severity =
+      task.priority === 'URGENT' ? 'urgent' : task.priority === 'HIGH' ? 'high' : 'medium';
     const evidenceSnippet = `${task.externalKey}: ${task.title}`.slice(0, 220);
     await this.contextPublisher.publishBlockerSignal({
       id: `task_blocker_${taskId}`,
@@ -811,7 +944,9 @@ export class ExternalTasksService {
       if (response && typeof response === 'object') {
         const body = response as Record<string, unknown>;
         const nestedError =
-          body.error && typeof body.error === 'object' ? (body.error as Record<string, unknown>) : null;
+          body.error && typeof body.error === 'object'
+            ? (body.error as Record<string, unknown>)
+            : null;
         const message =
           (typeof body.message === 'string' ? body.message : undefined) ??
           (typeof nestedError?.message === 'string' ? nestedError.message : undefined) ??
@@ -1090,6 +1225,116 @@ export class ExternalTasksService {
       );
       throw new InternalServerErrorException('Failed to retrieve overdue tasks');
     }
+  }
+
+  /**
+   * Get tasks whose due date falls within the next `thresholdHours` hours,
+   * that haven't already had a due-soon reminder sent, joined to the
+   * Collabute user (via providerUserMappings) who should be notified.
+   *
+   * `assigneeUserId`/`assigneeExternalId` alone can't resolve a real
+   * Collabute userId (assigneeUserId is never written), so this joins
+   * through providerUserMappings on connectionId + providerUserId. The
+   * innerJoin naturally excludes any task whose assignee has no mapping row.
+   */
+  async getTasksNeedingDueSoonReminder(
+    thresholdHours: number,
+    limit: number = REMINDER_QUERY_DEFAULT_LIMIT,
+  ): Promise<TaskReminderCandidate[]> {
+    const now = new Date();
+    const threshold = new Date(now.getTime() + thresholdHours * 60 * 60 * 1000);
+
+    // DISTINCT ON (task id): the reminder stamp lives on the task row, so each
+    // task gets exactly one reminder even if provider_user_mappings holds more
+    // than one Collabute user for the assignee's provider identity (possible
+    // until a unique (connectionId, providerUserId) constraint lands in the
+    // gateway-owned schema). Earliest-created mapping wins, deterministically.
+    return this.drizzle.db
+      .selectDistinctOn([externalTasks.id], {
+        task: externalTasks,
+        userId: providerUserMappings.userId,
+      })
+      .from(externalTasks)
+      .innerJoin(
+        providerUserMappings,
+        and(
+          eq(providerUserMappings.connectionId, externalTasks.connectionId),
+          eq(providerUserMappings.providerUserId, externalTasks.assigneeExternalId),
+        ),
+      )
+      .where(
+        and(
+          isNotNull(externalTasks.dueDate),
+          gte(externalTasks.dueDate, now),
+          lte(externalTasks.dueDate, threshold),
+          notInArray(externalTasks.status, ['DONE', 'CANCELLED']),
+          isNull(externalTasks.dueSoonReminderSentAt),
+        ),
+      )
+      .orderBy(asc(externalTasks.id), asc(providerUserMappings.createdAt))
+      .limit(limit);
+  }
+
+  /**
+   * Get tasks whose due date is in the past (but not more than
+   * `OVERDUE_LOOKBACK_DAYS` days ago), that haven't already had an overdue
+   * reminder sent, joined to the Collabute user who should be notified.
+   * Same connectionId+providerUserId join/exclusion as above.
+   *
+   * The lookback floor is deliberate: without it, the first run after
+   * `overdueReminderSentAt` was introduced (NULL on every pre-existing row)
+   * would treat every historically-overdue task as reminder-worthy in one
+   * shot.
+   */
+  async getTasksNeedingOverdueReminder(
+    limit: number = REMINDER_QUERY_DEFAULT_LIMIT,
+  ): Promise<TaskReminderCandidate[]> {
+    const now = new Date();
+    const lookbackFloor = new Date(now.getTime() - OVERDUE_LOOKBACK_DAYS * 24 * 60 * 60 * 1000);
+
+    // Same DISTINCT ON (task id) rationale as getTasksNeedingDueSoonReminder.
+    return this.drizzle.db
+      .selectDistinctOn([externalTasks.id], {
+        task: externalTasks,
+        userId: providerUserMappings.userId,
+      })
+      .from(externalTasks)
+      .innerJoin(
+        providerUserMappings,
+        and(
+          eq(providerUserMappings.connectionId, externalTasks.connectionId),
+          eq(providerUserMappings.providerUserId, externalTasks.assigneeExternalId),
+        ),
+      )
+      .where(
+        and(
+          isNotNull(externalTasks.dueDate),
+          lt(externalTasks.dueDate, now),
+          gte(externalTasks.dueDate, lookbackFloor),
+          notInArray(externalTasks.status, ['DONE', 'CANCELLED']),
+          isNull(externalTasks.overdueReminderSentAt),
+        ),
+      )
+      .orderBy(asc(externalTasks.id), asc(providerUserMappings.createdAt))
+      .limit(limit);
+  }
+
+  /** Mark due-soon reminders as sent for a batch of tasks (dedupe guard for the reminder cron). */
+  async markDueSoonRemindersSent(taskIds: string[]): Promise<void> {
+    if (taskIds.length === 0) return;
+    await this.drizzle.db
+      .update(externalTasks)
+      .set({ dueSoonReminderSentAt: new Date() })
+      .where(inArray(externalTasks.id, taskIds));
+  }
+
+  /** Mark overdue reminders as sent for a batch of tasks (dedupe guard for the reminder cron). */
+  async markOverdueRemindersSent(taskIds: string[]): Promise<void> {
+    if (taskIds.length === 0) return;
+    await this.drizzle.db
+      .update(externalTasks)
+      .set({ overdueReminderSentAt: new Date() })
+      .where(inArray(externalTasks.id, taskIds));
   }
 
   /**
