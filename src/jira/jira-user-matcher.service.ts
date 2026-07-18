@@ -7,6 +7,7 @@ import {
   taskProviderConnections,
 } from '../database';
 import { users, members } from '../database/schema/references';
+import { isUniqueViolation } from '../common/utils/pg-error.util';
 import { JiraApiService } from './jira-api.service';
 import type { JiraUserMatchResult } from './jira.types';
 
@@ -92,25 +93,38 @@ export class JiraUserMatcherService {
           )
           .limit(1);
 
-        if (existing) {
-          await this.drizzle.db
-            .update(providerUserMappings)
-            .set({
+        try {
+          if (existing) {
+            await this.drizzle.db
+              .update(providerUserMappings)
+              .set({
+                providerUserId: jiraUser.accountId,
+                providerEmail: jiraEmail,
+                providerDisplayName: jiraDisplayName,
+                matchConfidence: String(confidence),
+              })
+              .where(eq(providerUserMappings.id, existing.id));
+          } else {
+            await this.drizzle.db.insert(providerUserMappings).values({
               providerUserId: jiraUser.accountId,
               providerEmail: jiraEmail,
               providerDisplayName: jiraDisplayName,
               matchConfidence: String(confidence),
-            })
-            .where(eq(providerUserMappings.id, existing.id));
-        } else {
-          await this.drizzle.db.insert(providerUserMappings).values({
-            providerUserId: jiraUser.accountId,
-            providerEmail: jiraEmail,
-            providerDisplayName: jiraDisplayName,
-            matchConfidence: String(confidence),
-            userId: platformUserId,
-            connectionId: connection.id,
-          });
+              userId: platformUserId,
+              connectionId: connection.id,
+            });
+          }
+        } catch (error) {
+          // unique (connection_id, provider_user_id): the provider identity is
+          // already mapped to a different Collabute user. Matching is heuristic,
+          // so first mapping wins — don't steal it, just skip this candidate.
+          if (isUniqueViolation(error)) {
+            this.logger.warn(
+              `Jira user ${jiraUser.accountId} already mapped to another Collabute user on connection ${connection.id}; keeping the existing mapping`,
+            );
+            continue;
+          }
+          throw error;
         }
       }
 

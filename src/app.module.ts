@@ -1,4 +1,5 @@
 import { Module } from '@nestjs/common';
+import { ScheduleModule } from '@nestjs/schedule';
 import { ConfigModule } from './config';
 import { DatabaseModule } from './database';
 import { CommonModule } from './common';
@@ -14,6 +15,7 @@ import { SuggestionsModule } from './suggestions';
 import { ContextGraphModule } from './context-graph/context-graph.module';
 import { RecommendationsModule } from './recommendations/recommendations.module';
 import { TaskAiModule } from './task-ai';
+import { ScheduledJobsModule } from './scheduled-jobs/scheduled-jobs.module';
 import { AppController } from './app.controller';
 
 @Module({
@@ -33,6 +35,8 @@ import { AppController } from './app.controller';
     RecommendationsModule,
     ContextGraphModule,
     TaskAiModule,
+    ScheduleModule.forRoot(),
+    ScheduledJobsModule,
   ],
   controllers: [AppController],
 })

@@ -152,6 +152,8 @@ export class WebhookService {
 
     const projectFields = this.extractLinearProjectFields(issueData);
 
+    // Upsert: a concurrently running sync can insert this issue between the
+    // existence check above and this write — fold the race into an update.
     const [created] = await this.drizzle.db.insert(externalTasks).values({
       providerType: 'LINEAR',
       connectionId: connection.id,
@@ -171,6 +173,21 @@ export class WebhookService {
       projectId: projectFields.projectId,
       projectName: projectFields.projectName,
       providerMetadata: { stateId: issueData.stateId },
+    }).onConflictDoUpdate({
+      target: [externalTasks.connectionId, externalTasks.externalId],
+      set: {
+        title: issueData.title as string,
+        description: (issueData.description as string) ?? null,
+        status: this.mapLinearStatus(issueData),
+        priority: mapPriorityFromLinear((issueData.priority as number) ?? 0),
+        assigneeExternalId: (issueData.assigneeId as string) ?? null,
+        dueDate: issueData.dueDate ? new Date(issueData.dueDate as string) : null,
+        externalUpdatedAt: new Date(issueData.updatedAt as string),
+        lastSyncedAt: new Date(),
+        projectId: projectFields.projectId,
+        projectName: projectFields.projectName,
+        providerMetadata: { stateId: issueData.stateId },
+      },
     }).returning();
 
     if (!created) {
@@ -193,7 +210,7 @@ export class WebhookService {
     void this.createTicketUpdateNotification(connection, {
       action: 'created',
       providerName: 'Linear',
-      externalId: issueData.id as string,
+      taskId: created.id,
       externalKey: issueData.identifier as string,
       title: issueData.title as string,
       actionUrl: issueData.url as string | undefined,
@@ -233,7 +250,7 @@ export class WebhookService {
     void this.createTicketUpdateNotification(connection, {
       action: 'updated',
       providerName: 'Linear',
-      externalId: existing.id,
+      taskId: existing.id,
       externalKey: (issueData.identifier as string) ?? existing.externalKey,
       title: (issueData.title as string) ?? existing.title,
       actionUrl: (issueData.url as string | undefined) ?? existing.externalUrl ?? undefined,
@@ -344,6 +361,13 @@ export class WebhookService {
     });
 
     this.logger.log(`Cached comment on ${task.externalKey}`);
+    void this.createTaskCommentedNotification(connection, {
+      providerName: 'Linear',
+      taskId: task.id,
+      externalKey: task.externalKey,
+      title: task.title,
+      actionUrl: task.externalUrl,
+    });
   }
 
   private async handleCommentUpdated(commentData: Record<string, unknown>): Promise<void> {
@@ -611,32 +635,53 @@ export class WebhookService {
     const priority = fields.priority as { name: string } | undefined;
     const assignee = fields.assignee as { accountId: string } | null | undefined;
 
-    await this.drizzle.db.insert(externalTasks).values({
-      providerType: 'JIRA',
-      connectionId: connection.id,
-      externalId: issue.id,
-      externalKey: issue.key,
-      externalUrl: await this.buildJiraIssueUrl(connection.organizationId, issue.key),
-      title: fields.summary as string,
-      description: typeof fields.description === 'string' ? fields.description : null,
-      status: mapStatusFromJira(status?.name ?? 'To Do', status?.statusCategory?.key),
-      priority: priority ? mapPriorityFromJira(priority.name) : 'NONE',
-      assigneeExternalId: assignee?.accountId ?? null,
-      dueDate: fields.duedate ? new Date(fields.duedate as string) : null,
-      externalCreatedAt: new Date(fields.created as string),
-      externalUpdatedAt: new Date(fields.updated as string),
-      lastSyncedAt: new Date(),
-      organizationId: connection.organizationId,
-      providerMetadata: {
-        statusCategoryKey: status?.statusCategory?.key,
-      },
-    });
+    // Upsert: a concurrently running sync can insert this issue between the
+    // existence check above and this write — fold the race into an update.
+    const [created] = await this.drizzle.db
+      .insert(externalTasks)
+      .values({
+        providerType: 'JIRA',
+        connectionId: connection.id,
+        externalId: issue.id,
+        externalKey: issue.key,
+        externalUrl: await this.buildJiraIssueUrl(connection.organizationId, issue.key),
+        title: fields.summary as string,
+        description: typeof fields.description === 'string' ? fields.description : null,
+        status: mapStatusFromJira(status?.name ?? 'To Do', status?.statusCategory?.key),
+        priority: priority ? mapPriorityFromJira(priority.name) : 'NONE',
+        assigneeExternalId: assignee?.accountId ?? null,
+        dueDate: fields.duedate ? new Date(fields.duedate as string) : null,
+        externalCreatedAt: new Date(fields.created as string),
+        externalUpdatedAt: new Date(fields.updated as string),
+        lastSyncedAt: new Date(),
+        organizationId: connection.organizationId,
+        providerMetadata: {
+          statusCategoryKey: status?.statusCategory?.key,
+        },
+      })
+      .onConflictDoUpdate({
+        target: [externalTasks.connectionId, externalTasks.externalId],
+        set: {
+          title: fields.summary as string,
+          description: typeof fields.description === 'string' ? fields.description : null,
+          status: mapStatusFromJira(status?.name ?? 'To Do', status?.statusCategory?.key),
+          priority: priority ? mapPriorityFromJira(priority.name) : 'NONE',
+          assigneeExternalId: assignee?.accountId ?? null,
+          dueDate: fields.duedate ? new Date(fields.duedate as string) : null,
+          externalUpdatedAt: new Date(fields.updated as string),
+          lastSyncedAt: new Date(),
+          providerMetadata: {
+            statusCategoryKey: status?.statusCategory?.key,
+          },
+        },
+      })
+      .returning({ id: externalTasks.id });
 
     this.logger.log(`Cached new Jira issue: ${issue.key}`);
     void this.createTicketUpdateNotification(connection, {
       action: 'created',
       providerName: 'Jira',
-      externalId: issue.id,
+      taskId: created.id,
       externalKey: issue.key,
       title: fields.summary as string,
       actionUrl: await this.buildJiraIssueUrl(connection.organizationId, issue.key),
@@ -659,23 +704,31 @@ export class WebhookService {
     void this.createTicketUpdateNotification(connection, {
       action: 'updated',
       providerName: 'Jira',
-      externalId: existing.id,
+      taskId: existing.id,
       externalKey: issue.key,
       title: (issue.fields.summary as string) ?? existing.title,
       actionUrl: existing.externalUrl ?? (await this.buildJiraIssueUrl(connection.organizationId, issue.key)),
     });
   }
 
-  private async createTicketUpdateNotification(
+  /**
+   * Shared inbox-notification path for external-task webhook events (ticket
+   * create/update and new-comment). Each call site supplies its own
+   * type/title/description/metadata; the guard, client call shape, and
+   * catch-warn behavior are identical across all of them.
+   */
+  private async createTaskInboxNotification(
     connection: ConnectionRecord,
     input: {
-      action: 'created' | 'updated';
-      providerName: string;
-      externalId: string;
-      externalKey: string;
+      type: 'TASK_CREATED' | 'TASK_UPDATED' | 'TASK_COMMENTED';
       title: string;
+      description: string;
+      /** Internal externalTasks row id — sourceId for EXTERNAL_TASK is always the internal id. */
+      taskId: string;
       actionUrl?: string;
+      metadata: Record<string, unknown>;
     },
+    warnMessage: string,
   ): Promise<void> {
     if (!connection.installerUserId || !this.inboxClient.isAvailable()) return;
 
@@ -684,21 +737,75 @@ export class WebhookService {
         userId: connection.installerUserId,
         organizationId: connection.organizationId,
         category: 'TICKET_UPDATE',
+        type: input.type,
+        title: input.title,
+        description: input.description,
+        sourceType: 'EXTERNAL_TASK',
+        sourceId: input.taskId,
+        actionUrl: input.actionUrl,
+        metadata: input.metadata,
+      });
+    } catch (error) {
+      this.logger.warn(warnMessage, error);
+    }
+  }
+
+  private async createTicketUpdateNotification(
+    connection: ConnectionRecord,
+    input: {
+      action: 'created' | 'updated';
+      providerName: string;
+      /** Internal externalTasks row id — sourceId for EXTERNAL_TASK is always the internal id. */
+      taskId: string;
+      externalKey: string;
+      title: string;
+      actionUrl?: string;
+    },
+  ): Promise<void> {
+    await this.createTaskInboxNotification(
+      connection,
+      {
         type: input.action === 'created' ? 'TASK_CREATED' : 'TASK_UPDATED',
         title: `${input.externalKey} ${input.action}`,
         description: `${input.providerName}: ${input.title}`,
-        sourceType: 'EXTERNAL_TASK',
-        sourceId: input.externalId,
+        taskId: input.taskId,
         actionUrl: input.actionUrl,
         metadata: {
           providerName: input.providerName,
           externalKey: input.externalKey,
           action: input.action,
         },
-      });
-    } catch (error) {
-      this.logger.warn('Failed to create ticket update inbox notification', error);
-    }
+      },
+      'Failed to create ticket update inbox notification',
+    );
+  }
+
+  private async createTaskCommentedNotification(
+    connection: ConnectionRecord,
+    input: {
+      providerName: string;
+      /** Internal externalTasks row id — sourceId for EXTERNAL_TASK is always the internal id. */
+      taskId: string;
+      externalKey: string;
+      title: string;
+      actionUrl: string;
+    },
+  ): Promise<void> {
+    await this.createTaskInboxNotification(
+      connection,
+      {
+        type: 'TASK_COMMENTED',
+        title: `New comment on ${input.externalKey}`,
+        description: `${input.providerName}: ${input.title}`,
+        taskId: input.taskId,
+        actionUrl: input.actionUrl,
+        metadata: {
+          providerName: input.providerName,
+          externalKey: input.externalKey,
+        },
+      },
+      'Failed to create task-commented inbox notification',
+    );
   }
 
   private async handleJiraIssueDeleted(
@@ -747,6 +854,13 @@ export class WebhookService {
       });
 
       this.logger.log(`Cached Jira comment on ${task.externalKey}`);
+      void this.createTaskCommentedNotification(connection, {
+        providerName: 'Jira',
+        taskId: task.id,
+        externalKey: task.externalKey,
+        title: task.title,
+        actionUrl: task.externalUrl,
+      });
     } else if (event === 'comment_updated') {
       await this.drizzle.db
         .update(externalTaskComments)

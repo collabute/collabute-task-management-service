@@ -22,6 +22,14 @@ export function createExternalTaskSyncDebouncedFunction(
         period: '30s',
         key: 'event.data.organizationId',
       },
+      // Shares one env-scoped pool with external-task-sync so a debounced
+      // run can never execute concurrently with a requested sync for the
+      // same org (they'd race on external_tasks inserts).
+      concurrency: {
+        scope: 'env',
+        limit: 1,
+        key: '"external-task-sync:" + event.data.organizationId',
+      },
     },
     { event: INNGEST_EVENTS.EXTERNAL_TASK_SYNC_DEBOUNCED },
     async ({ event, logger }) => {
