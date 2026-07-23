@@ -682,6 +682,8 @@ export class TaskAiService {
 
       ...this.mcpToolBridge.buildNotionTools(userContext),
 
+      ...this.mcpToolBridge.buildGmailTools(userContext),
+
       ...this.webSearchClient.buildWebSearchTools(),
     };
   }
