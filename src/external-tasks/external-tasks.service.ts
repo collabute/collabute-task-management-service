@@ -20,6 +20,7 @@ import {
   isNull,
   notInArray,
   inArray,
+  getTableColumns,
 } from 'drizzle-orm';
 import { DrizzleService } from '../database';
 import {
@@ -381,32 +382,40 @@ export class ExternalTasksService {
 
     try {
       const whereClause = and(...conditions);
-      const { tasks, countResult } = await runDbWithTransientRetry(
+      const rows = await runDbWithTransientRetry(
         'list external tasks',
         () =>
-          this.drizzle.db.transaction(async (tx) => {
-            const tasks = await tx
-              .select()
-              .from(externalTasks)
-              .where(whereClause)
-              .orderBy(sql`${externalTasks.externalUpdatedAt} DESC NULLS LAST`)
-              .limit(limit)
-              .offset(offset);
-
-            const [countResult] = await tx
-              .select({ count: sql<number>`count(*)::int` })
-              .from(externalTasks)
-              .where(whereClause);
-
-            return { tasks, countResult };
-          }),
+          this.drizzle.db
+            .select({
+              ...getTableColumns(externalTasks),
+              totalCount: sql<number>`count(*) over()::int`,
+            })
+            .from(externalTasks)
+            .where(whereClause)
+            .orderBy(sql`${externalTasks.externalUpdatedAt} DESC NULLS LAST`)
+            .limit(limit)
+            .offset(offset),
         {
           logger: this.logger,
           throwServiceUnavailableOnPersistentFailure: false,
         },
       );
 
-      return { tasks, total: countResult?.count ?? 0 };
+      const tasks = rows.map(({ totalCount: _totalCount, ...task }) => task as ExternalTask);
+      let total = rows[0]?.totalCount ?? 0;
+
+      // A page beyond the end has no row to carry the window count. Preserve
+      // the existing pagination contract with a count fallback only for that
+      // uncommon non-dashboard case. Offset zero always remains one query.
+      if (rows.length === 0 && offset > 0) {
+        const [countResult] = await this.drizzle.db
+          .select({ count: sql<number>`count(*)::int` })
+          .from(externalTasks)
+          .where(whereClause);
+        total = countResult?.count ?? 0;
+      }
+
+      return { tasks, total };
     } catch (error) {
       const errorMessage =
         error instanceof Error ? `${error.name}: ${error.message}` : String(error);
