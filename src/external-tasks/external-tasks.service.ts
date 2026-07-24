@@ -87,6 +87,7 @@ export interface BacklogRiskTask {
   priority: NormalizedTaskPriority;
   projectId: string | null;
   projectName: string | null;
+  dueDate: Date | null;
   activityAt: Date;
   staleDays: number;
 }
@@ -468,7 +469,7 @@ export class ExternalTasksService {
       projectName: string | null;
       staleDays: number;
       assignee: 'UNASSIGNED';
-      dueDate: 'MISSING';
+      dueDate: 'ANY';
       statusesExcluded: ['DONE', 'CANCELLED'];
     };
   }> {
@@ -479,7 +480,7 @@ export class ExternalTasksService {
       projectName: options.projectName ?? null,
       staleDays: options.staleDays,
       assignee: 'UNASSIGNED' as const,
-      dueDate: 'MISSING' as const,
+      dueDate: 'ANY' as const,
       statusesExcluded: ['DONE', 'CANCELLED'] as ['DONE', 'CANCELLED'],
     };
     if (!connection) {
@@ -494,7 +495,6 @@ export class ExternalTasksService {
       eq(externalTasks.providerType, options.providerType),
       notInArray(externalTasks.status, ['DONE', 'CANCELLED']),
       isNull(externalTasks.assigneeExternalId),
-      isNull(externalTasks.dueDate),
       isNotNull(externalTasks.projectId),
     ];
     if (options.projectId) {
@@ -546,6 +546,7 @@ export class ExternalTasksService {
             priority: externalTasks.priority,
             projectId: externalTasks.projectId,
             projectName: externalTasks.projectName,
+            dueDate: externalTasks.dueDate,
             activityAt,
           })
           .from(externalTasks)
