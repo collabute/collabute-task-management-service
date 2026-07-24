@@ -45,7 +45,16 @@ describe('ExternalTasksController listTasks', () => {
     };
     const controller = new ExternalTasksController(externalTasksService as never, {} as never);
 
-    await controller.getBacklogRiskTasks(user, 'LINEAR', 'project_1', undefined, '30', '25', '0');
+    await controller.getBacklogRiskTasks(
+      user,
+      'LINEAR',
+      'project_1',
+      undefined,
+      '30',
+      '25',
+      '0',
+      'true',
+    );
 
     expect(externalTasksService.getBacklogRiskTasks).toHaveBeenCalledWith('org_1', {
       providerType: 'LINEAR',
@@ -54,6 +63,7 @@ describe('ExternalTasksController listTasks', () => {
       staleDays: 30,
       limit: 25,
       offset: 0,
+      missingDueDate: true,
     });
   });
 });

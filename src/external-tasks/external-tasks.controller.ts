@@ -169,6 +169,7 @@ export class ExternalTasksController {
     @Query('staleDays') staleDays?: string,
     @Query('limit') limit?: string,
     @Query('offset') offset?: string,
+    @Query('missingDueDate') missingDueDate?: string,
   ) {
     if (!providerType || !['LINEAR', 'JIRA'].includes(providerType.toUpperCase())) {
       throw new BadRequestException('providerType must be LINEAR or JIRA');
@@ -193,6 +194,7 @@ export class ExternalTasksController {
       staleDays: parsedStaleDays,
       limit: parsedLimit,
       offset: parsedOffset,
+      missingDueDate: missingDueDate === 'true',
     });
   }
 

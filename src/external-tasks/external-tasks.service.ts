@@ -458,6 +458,7 @@ export class ExternalTasksService {
       staleDays: number;
       limit: number;
       offset: number;
+      missingDueDate?: boolean;
     },
   ): Promise<{
     tasks: BacklogRiskTask[];
@@ -469,7 +470,7 @@ export class ExternalTasksService {
       projectName: string | null;
       staleDays: number;
       assignee: 'UNASSIGNED';
-      dueDate: 'ANY';
+      dueDate: 'ANY' | 'MISSING';
       statusesExcluded: ['DONE', 'CANCELLED'];
     };
   }> {
@@ -480,7 +481,7 @@ export class ExternalTasksService {
       projectName: options.projectName ?? null,
       staleDays: options.staleDays,
       assignee: 'UNASSIGNED' as const,
-      dueDate: 'ANY' as const,
+      dueDate: options.missingDueDate ? ('MISSING' as const) : ('ANY' as const),
       statusesExcluded: ['DONE', 'CANCELLED'] as ['DONE', 'CANCELLED'],
     };
     if (!connection) {
@@ -497,6 +498,9 @@ export class ExternalTasksService {
       isNull(externalTasks.assigneeExternalId),
       isNotNull(externalTasks.projectId),
     ];
+    if (options.missingDueDate) {
+      baseOwnerlessConditions.push(isNull(externalTasks.dueDate));
+    }
     if (options.projectId) {
       baseOwnerlessConditions.push(eq(externalTasks.projectId, options.projectId));
     }
