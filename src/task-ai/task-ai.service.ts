@@ -2,7 +2,7 @@ import { HttpException, Injectable, Logger, NotFoundException } from '@nestjs/co
 import { z } from 'zod';
 import { eq, desc, and, asc } from 'drizzle-orm';
 import { createId } from '@paralleldrive/cuid2';
-import { VercelAiService, type StreamEvent, type ToolDefinition } from '../ai';
+import { VercelAiService, type ToolDefinition } from '../ai';
 import { DrizzleService } from '../database';
 import { externalTasks } from '../database/schema/external-tasks';
 import { externalTaskComments } from '../database/schema/external-task-comments';
@@ -25,6 +25,7 @@ import type {
   TaskChatRequest,
   TaskListChatRequest,
   IntegrationMentionProvider,
+  TaskStreamStepInfo,
 } from './task-ai.types';
 import type {
   PendingTaskAction,
@@ -99,6 +100,131 @@ export class TaskAiService {
     private readonly mcpToolBridge: McpToolBridgeClient,
     private readonly webSearchClient: WebSearchClient,
   ) {}
+
+  private createProgressStep(
+    id: string,
+    key: string,
+    label: string,
+    status: TaskStreamStepInfo['status'],
+    source: TaskStreamStepInfo['source'],
+    toolCallId?: string,
+  ): TaskChatStreamEvent {
+    return {
+      type: 'step',
+      step: {
+        id,
+        key,
+        label,
+        status,
+        source,
+        toolCallId,
+      },
+    };
+  }
+
+  private getToolProgressLabel(toolName: string): string {
+    const labels: Record<string, string> = {
+      fetchWorkspaceContext: 'Loading workspace context',
+      getUpcomingCalendarEvents: 'Checking your calendar',
+      getCalendarEventsForDate: 'Checking calendar events',
+      getRecentMeetings: 'Finding your meetings',
+      getMeetingSummary: 'Loading meeting summary',
+      getMeetingTranscript: 'Reading the transcript',
+      searchMeetings: 'Searching meetings',
+      getMyTasks: 'Fetching your tasks',
+      getOverdueTasks: 'Finding overdue tasks',
+      getProjectStatus: 'Checking project status',
+      searchTasks: 'Searching tasks',
+      getRecentActivity: 'Getting recent activity',
+      prepareCreateTask: 'Preparing task',
+      prepareBulkCreateTasks: 'Preparing task changes',
+      prepareUpdateTask: 'Preparing task update',
+      prepareAssignTask: 'Preparing assignment',
+      getSlackConversations: 'Fetching Slack messages',
+      searchSlackMessages: 'Searching Slack',
+      getTeamsConversations: 'Fetching Teams messages',
+      searchTeamsMessages: 'Searching Teams',
+      prepareCreateCalendarEvent: 'Preparing calendar event',
+      prepareSendEmail: 'Preparing email',
+      searchNotion: 'Searching Notion',
+      getNotionPage: 'Reading Notion page',
+      prepareCreateNotionPage: 'Drafting Notion page',
+      webSearch: 'Searching the web',
+      fetchWebPage: 'Reading web page',
+    };
+
+    return labels[toolName] ?? `Running ${toolName}`;
+  }
+
+  private async *withAgentProgress(
+    events: AsyncIterable<TaskChatStreamEvent>,
+    conversationId: string,
+  ): AsyncGenerator<TaskChatStreamEvent> {
+    yield this.createProgressStep(
+      'generate_answer',
+      'generate_answer',
+      'Generating answer',
+      'started',
+      'model',
+    );
+
+    for await (const event of events) {
+      if (event.type === 'tool_call' && event.toolCall) {
+        yield this.createProgressStep(
+          `tool-${event.toolCall.id}`,
+          event.toolCall.name,
+          this.getToolProgressLabel(event.toolCall.name),
+          'started',
+          event.toolCall.name === 'fetchWorkspaceContext' ? 'context' : 'tool',
+          event.toolCall.id,
+        );
+      } else if (event.type === 'tool_result' && event.toolResult) {
+        const toolResult = event.toolResult.result;
+        const failed =
+          toolResult !== null && typeof toolResult === 'object' && 'error' in toolResult;
+        const toolName = event.toolResult.name ?? 'agentTool';
+        yield this.createProgressStep(
+          `tool-${event.toolResult.id}`,
+          toolName,
+          this.getToolProgressLabel(toolName),
+          failed ? 'error' : 'complete',
+          toolName === 'fetchWorkspaceContext' ? 'context' : 'tool',
+          event.toolResult.id,
+        );
+      } else if (event.type === 'error') {
+        yield this.createProgressStep(
+          'generate_answer',
+          'generate_answer',
+          'Generating answer',
+          'error',
+          'model',
+        );
+        yield event;
+        return;
+      } else if (event.type === 'done') {
+        yield this.createProgressStep(
+          'generate_answer',
+          'generate_answer',
+          'Generating answer',
+          'complete',
+          'model',
+        );
+        yield { type: 'done', content: conversationId };
+        return;
+      }
+
+      yield event;
+    }
+
+    yield this.createProgressStep(
+      'generate_answer',
+      'generate_answer',
+      'Generating answer',
+      'complete',
+      'model',
+    );
+    yield { type: 'done', content: conversationId };
+  }
 
   // ══════════════════════════════════════════════════════════════
   // Task context loading
@@ -1833,9 +1959,6 @@ export class TaskAiService {
       return;
     }
 
-    const ctx = await this.loadTaskContext(request.taskId, userContext.organizationId);
-    const contextBlock = this.buildContextBlock(ctx);
-
     const conversationId =
       request.conversationId ?? `task_conv_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`;
 
@@ -1844,10 +1967,43 @@ export class TaskAiService {
     // preserved below for back-compat with desktop, which reads the id there.
     yield { type: 'conversation_id', conversationId };
 
+    yield this.createProgressStep(
+      'load_task_context',
+      'load_task_context',
+      'Loading task context',
+      'started',
+      'context',
+    );
+    let ctx: TaskContext;
+    try {
+      ctx = await this.loadTaskContext(request.taskId, userContext.organizationId);
+    } catch (error) {
+      yield this.createProgressStep(
+        'load_task_context',
+        'load_task_context',
+        'Loading task context',
+        'error',
+        'context',
+      );
+      yield {
+        type: 'error',
+        error: error instanceof Error ? error.message : 'Failed to load task context',
+      };
+      return;
+    }
+    const contextBlock = this.buildContextBlock(ctx);
+
     await this.saveMessage(request.taskId, userContext.userId, 'user', message);
 
     const history = await this.getConversationHistory(request.taskId, userContext.userId);
     const priorHistory = history.slice(0, -1);
+    yield this.createProgressStep(
+      'load_task_context',
+      'load_task_context',
+      'Loading task context',
+      'complete',
+      'context',
+    );
 
     const tools = this.buildTools(userContext, {
       taskId: request.taskId,
@@ -1866,7 +2022,7 @@ export class TaskAiService {
       'Lead with the answer or recommendation.',
       'Do not mention confidence scores, hidden tools, memory systems, or internal reasoning unless explicitly asked.',
       'Use fetchWorkspaceContext first when workspace memory can help, then use PostHog tools only for live analytics, dashboard, error, web analytics, or LLM cost evidence.',
-      'When available, use webSearch/fetchWebPage for current external information (news, docs, library versions, prices) — never for questions about the user\'s own tasks, projects, or teammates.',
+      "When available, use webSearch/fetchWebPage for current external information (news, docs, library versions, prices) — never for questions about the user's own tasks, projects, or teammates.",
       '',
       '## Task Mutation Rules',
       '- Use prepareCreateTask, prepareBulkCreateTasks, prepareUpdateTask, or prepareAssignTask to propose changes. These return a preview — they do NOT execute.',
@@ -1937,13 +2093,18 @@ export class TaskAiService {
         },
       });
 
-      for await (const event of generator) {
-        yield event as TaskChatStreamEvent;
+      for await (const event of this.withAgentProgress(generator, conversationId)) {
+        yield event;
       }
-
-      yield { type: 'done', content: conversationId };
     } catch (error) {
       this.logger.error(`Task chat stream failed: ${String(error)}`);
+      yield this.createProgressStep(
+        'generate_answer',
+        'generate_answer',
+        'Generating answer',
+        'error',
+        'model',
+      );
       yield { type: 'error', error: error instanceof Error ? error.message : 'Stream failed' };
     }
   }
@@ -2034,6 +2195,19 @@ export class TaskAiService {
       return;
     }
 
+    const conversationId =
+      request.conversationId ?? `tl_conv_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`;
+
+    // Emit conversation id up-front (mirrors the meeting-service contract).
+    yield { type: 'conversation_id', conversationId };
+    yield this.createProgressStep(
+      'load_task_queue',
+      'load_task_queue',
+      'Loading task queue',
+      'started',
+      'context',
+    );
+
     // Load active tasks directly from DB (we're in the task service!)
     const activeTasks = await this.drizzle.db
       .select({
@@ -2049,12 +2223,6 @@ export class TaskAiService {
       .limit(50);
 
     const contextBlock = this.buildTaskListContextBlock(activeTasks, request);
-
-    const conversationId =
-      request.conversationId ?? `tl_conv_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`;
-
-    // Emit conversation id up-front (mirrors the meeting-service contract).
-    yield { type: 'conversation_id', conversationId };
 
     await this.drizzle.db.insert(taskListConversations).values({
       userId: userContext.userId,
@@ -2073,6 +2241,13 @@ export class TaskAiService {
       .limit(MAX_HISTORY);
 
     const priorHistory = history.slice(0, -1);
+    yield this.createProgressStep(
+      'load_task_queue',
+      'load_task_queue',
+      'Loading task queue',
+      'complete',
+      'context',
+    );
 
     const tools = this.buildTools(userContext, {
       posthogProjectId: request.providerContext?.posthog?.projectId,
@@ -2094,7 +2269,7 @@ export class TaskAiService {
       'Lead with the answer or recommendation.',
       'Do not mention confidence scores, hidden tools, or internal reasoning unless explicitly asked.',
       'Use fetchWorkspaceContext first when workspace memory can help, then use PostHog tools only for live analytics, dashboard, error, web analytics, or LLM cost evidence.',
-      'When available, use webSearch/fetchWebPage for current external information (news, docs, library versions, prices) — never for questions about the user\'s own tasks, projects, or teammates.',
+      "When available, use webSearch/fetchWebPage for current external information (news, docs, library versions, prices) — never for questions about the user's own tasks, projects, or teammates.",
       `Current time: ${new Date().toISOString()}.`,
       '',
       '## Task Mutation Rules',
@@ -2170,13 +2345,18 @@ export class TaskAiService {
         },
       });
 
-      for await (const event of generator) {
-        yield event as TaskChatStreamEvent;
+      for await (const event of this.withAgentProgress(generator, conversationId)) {
+        yield event;
       }
-
-      yield { type: 'done', content: conversationId };
     } catch (error) {
       this.logger.error(`Task-list chat stream failed: ${String(error)}`);
+      yield this.createProgressStep(
+        'generate_answer',
+        'generate_answer',
+        'Generating answer',
+        'error',
+        'model',
+      );
       yield {
         type: 'error',
         error: error instanceof Error ? error.message : 'Stream failed',
