@@ -36,6 +36,7 @@ import { TokenEncryptionService, LinearTokenService } from '../common';
 import { GatewayMemoryClient } from '../common/clients/gateway-memory.client';
 import { runDbWithTransientRetry } from '../common/utils/db-transient-retry';
 import { ContextPublisherService } from '../context-graph/context-publisher.service';
+import { normalizeBacklogRiskActivityAt } from './backlog-risk.util';
 import { shouldPublishBlockerTransition } from './blocker-signal.util';
 import { AutoAssignService, type AssigneeSuggestion } from './auto-assign.service';
 import {
@@ -572,13 +573,18 @@ export class ExternalTasksService {
       ]);
 
       return {
-        tasks: tasks.map((task) => ({
-          ...task,
-          staleDays: Math.max(
-            options.staleDays,
-            Math.floor((Date.now() - task.activityAt.getTime()) / (24 * 60 * 60 * 1000)),
-          ),
-        })),
+        tasks: tasks.map((task) => {
+          const normalizedActivityAt = normalizeBacklogRiskActivityAt(task.activityAt, cutoff);
+
+          return {
+            ...task,
+            activityAt: normalizedActivityAt,
+            staleDays: Math.max(
+              options.staleDays,
+              Math.floor((Date.now() - normalizedActivityAt.getTime()) / (24 * 60 * 60 * 1000)),
+            ),
+          };
+        }),
         ownerlessTotal: ownerlessCount?.count ?? 0,
         staleTotal: staleCount?.count ?? 0,
         criteria,
