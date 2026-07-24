@@ -18,6 +18,7 @@ import {
   or,
   isNotNull,
   isNull,
+  ilike,
   notInArray,
   inArray,
   getTableColumns,
@@ -73,6 +74,20 @@ export type { ExternalTaskSyncStatus } from './external-task-sync-status.util';
 export interface TaskReminderCandidate {
   task: ExternalTask;
   userId: string;
+}
+
+export interface BacklogRiskTask {
+  id: string;
+  externalKey: string;
+  title: string;
+  description: string | null;
+  externalUrl: string;
+  status: NormalizedTaskStatus;
+  priority: NormalizedTaskPriority;
+  projectId: string | null;
+  projectName: string | null;
+  activityAt: Date;
+  staleDays: number;
 }
 
 export const EXTERNAL_TASK_LIST_DEFAULT_LIMIT = 100;
@@ -424,6 +439,156 @@ export class ExternalTasksService {
         error instanceof Error ? error.stack : String(error),
       );
       throw new InternalServerErrorException('Failed to retrieve tasks');
+    }
+  }
+
+  /**
+   * Return the exact, bounded task population used by backlog-risk agents.
+   * Scoping to the active provider connection prevents duplicate cached issues
+   * from old/reconnected workspaces from inflating counts or tool payloads.
+   */
+  async getBacklogRiskTasks(
+    organizationId: string,
+    options: {
+      providerType: TaskProviderType;
+      projectId?: string;
+      projectName?: string;
+      staleDays: number;
+      limit: number;
+      offset: number;
+    },
+  ): Promise<{
+    tasks: BacklogRiskTask[];
+    ownerlessTotal: number;
+    staleTotal: number;
+    criteria: {
+      providerType: TaskProviderType;
+      projectId: string | null;
+      projectName: string | null;
+      staleDays: number;
+      assignee: 'UNASSIGNED';
+      dueDate: 'MISSING';
+      statusesExcluded: ['DONE', 'CANCELLED'];
+    };
+  }> {
+    const connection = await this.getConnection(organizationId, options.providerType);
+    const emptyCriteria = {
+      providerType: options.providerType,
+      projectId: options.projectId ?? null,
+      projectName: options.projectName ?? null,
+      staleDays: options.staleDays,
+      assignee: 'UNASSIGNED' as const,
+      dueDate: 'MISSING' as const,
+      statusesExcluded: ['DONE', 'CANCELLED'] as ['DONE', 'CANCELLED'],
+    };
+    if (!connection) {
+      return { tasks: [], ownerlessTotal: 0, staleTotal: 0, criteria: emptyCriteria };
+    }
+
+    const activityAt = sql<Date>`coalesce(${externalTasks.externalUpdatedAt}, ${externalTasks.externalCreatedAt}, ${externalTasks.createdAt})`;
+    const cutoff = new Date(Date.now() - options.staleDays * 24 * 60 * 60 * 1000);
+    const baseOwnerlessConditions = [
+      eq(externalTasks.organizationId, organizationId),
+      eq(externalTasks.connectionId, connection.id),
+      eq(externalTasks.providerType, options.providerType),
+      notInArray(externalTasks.status, ['DONE', 'CANCELLED']),
+      isNull(externalTasks.assigneeExternalId),
+      isNull(externalTasks.dueDate),
+      isNotNull(externalTasks.projectId),
+    ];
+    if (options.projectId) {
+      baseOwnerlessConditions.push(eq(externalTasks.projectId, options.projectId));
+    }
+    if (options.projectName) {
+      baseOwnerlessConditions.push(ilike(externalTasks.projectName, options.projectName));
+    }
+    const baseOwnerlessWhere = and(...baseOwnerlessConditions);
+
+    const [selectedProject] = await this.drizzle.db
+      .select({
+        projectId: externalTasks.projectId,
+        projectName: sql<string | null>`max(${externalTasks.projectName})`,
+        staleTotal: sql<number>`count(*) filter (where ${activityAt} < ${cutoff})::int`,
+        ownerlessTotal: sql<number>`count(*)::int`,
+      })
+      .from(externalTasks)
+      .where(baseOwnerlessWhere)
+      .groupBy(externalTasks.projectId)
+      .orderBy(desc(sql`count(*) filter (where ${activityAt} < ${cutoff})`), desc(sql`count(*)`))
+      .limit(1);
+
+    if (!selectedProject?.projectId) {
+      return { tasks: [], ownerlessTotal: 0, staleTotal: 0, criteria: emptyCriteria };
+    }
+
+    const criteria = {
+      ...emptyCriteria,
+      projectId: selectedProject.projectId,
+      projectName: selectedProject.projectName,
+    };
+    const ownerlessWhere = and(
+      ...baseOwnerlessConditions,
+      eq(externalTasks.projectId, selectedProject.projectId),
+    );
+    const staleWhere = and(ownerlessWhere, lt(activityAt, cutoff));
+
+    try {
+      const [tasks, [ownerlessCount], [staleCount]] = await Promise.all([
+        this.drizzle.db
+          .select({
+            id: externalTasks.id,
+            externalKey: externalTasks.externalKey,
+            title: externalTasks.title,
+            description: externalTasks.description,
+            externalUrl: externalTasks.externalUrl,
+            status: externalTasks.status,
+            priority: externalTasks.priority,
+            projectId: externalTasks.projectId,
+            projectName: externalTasks.projectName,
+            activityAt,
+          })
+          .from(externalTasks)
+          .where(staleWhere)
+          .orderBy(
+            asc(activityAt),
+            desc(sql`case ${externalTasks.priority}
+              when 'URGENT' then 5
+              when 'HIGH' then 4
+              when 'MEDIUM' then 3
+              when 'LOW' then 2
+              else 1
+            end`),
+          )
+          .limit(options.limit)
+          .offset(options.offset),
+        this.drizzle.db
+          .select({ count: sql<number>`count(*)::int` })
+          .from(externalTasks)
+          .where(ownerlessWhere),
+        this.drizzle.db
+          .select({ count: sql<number>`count(*)::int` })
+          .from(externalTasks)
+          .where(staleWhere),
+      ]);
+
+      return {
+        tasks: tasks.map((task) => ({
+          ...task,
+          staleDays: Math.max(
+            options.staleDays,
+            Math.floor((Date.now() - task.activityAt.getTime()) / (24 * 60 * 60 * 1000)),
+          ),
+        })),
+        ownerlessTotal: ownerlessCount?.count ?? 0,
+        staleTotal: staleCount?.count ?? 0,
+        criteria,
+      };
+    } catch (error) {
+      this.logger.error(
+        `Failed to get backlog-risk tasks for org ${organizationId}`,
+        error instanceof Error ? error.stack : String(error),
+      );
+      throw new InternalServerErrorException('Failed to retrieve backlog-risk tasks');
     }
   }
 

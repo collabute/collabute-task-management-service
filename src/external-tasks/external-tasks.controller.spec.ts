@@ -26,15 +26,34 @@ describe('ExternalTasksController listTasks', () => {
     const externalTasksService = {
       listTasks: jest.fn(),
     };
-    const controller = new ExternalTasksController(
-      externalTasksService as never,
-      {} as never,
-    );
+    const controller = new ExternalTasksController(externalTasksService as never, {} as never);
 
     await expect(
       controller.listTasks(user, 'LINEAR', undefined, undefined, '201', undefined),
     ).rejects.toBeInstanceOf(BadRequestException);
 
     expect(externalTasksService.listTasks).not.toHaveBeenCalled();
+  });
+
+  it('normalizes the scoped backlog-risk query', async () => {
+    const externalTasksService = {
+      getBacklogRiskTasks: jest.fn().mockResolvedValue({
+        tasks: [],
+        ownerlessTotal: 0,
+        staleTotal: 0,
+      }),
+    };
+    const controller = new ExternalTasksController(externalTasksService as never, {} as never);
+
+    await controller.getBacklogRiskTasks(user, 'LINEAR', 'project_1', undefined, '30', '25', '0');
+
+    expect(externalTasksService.getBacklogRiskTasks).toHaveBeenCalledWith('org_1', {
+      providerType: 'LINEAR',
+      projectId: 'project_1',
+      projectName: undefined,
+      staleDays: 30,
+      limit: 25,
+      offset: 0,
+    });
   });
 });

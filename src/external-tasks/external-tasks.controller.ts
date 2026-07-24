@@ -18,10 +18,7 @@ import type { Request } from 'express';
 import { z } from 'zod';
 import { CurrentUser, InternalAuthGuard, type RequestUser } from '../common';
 import { ZodValidationPipe } from '../common/pipes';
-import {
-  ExternalTasksService,
-  EXTERNAL_TASK_LIST_MAX_LIMIT,
-} from './external-tasks.service';
+import { ExternalTasksService, EXTERNAL_TASK_LIST_MAX_LIMIT } from './external-tasks.service';
 import { InngestService } from '../inngest/inngest.service';
 import type { TaskProviderType, NormalizedTaskStatus } from '../providers/types';
 
@@ -160,6 +157,42 @@ export class ExternalTasksController {
     return this.externalTasksService.getOverdueTasks(user.organizationId, {
       providerType,
       limit: this.parseIntParam(limit, 'limit'),
+    });
+  }
+
+  @Get('backlog-risk')
+  async getBacklogRiskTasks(
+    @CurrentUser() user: RequestUser,
+    @Query('providerType') providerType: TaskProviderType,
+    @Query('projectId') projectId?: string,
+    @Query('projectName') projectName?: string,
+    @Query('staleDays') staleDays?: string,
+    @Query('limit') limit?: string,
+    @Query('offset') offset?: string,
+  ) {
+    if (!providerType || !['LINEAR', 'JIRA'].includes(providerType.toUpperCase())) {
+      throw new BadRequestException('providerType must be LINEAR or JIRA');
+    }
+    const parsedStaleDays = this.parseIntParam(staleDays, 'staleDays') ?? 30;
+    const parsedLimit = this.parseIntParam(limit, 'limit') ?? 25;
+    const parsedOffset = this.parseIntParam(offset, 'offset') ?? 0;
+    if (parsedStaleDays < 1 || parsedStaleDays > 365) {
+      throw new BadRequestException('staleDays must be between 1 and 365');
+    }
+    if (parsedLimit < 1 || parsedLimit > 50) {
+      throw new BadRequestException('limit must be between 1 and 50');
+    }
+    if (parsedOffset < 0) {
+      throw new BadRequestException('offset cannot be negative');
+    }
+
+    return this.externalTasksService.getBacklogRiskTasks(user.organizationId, {
+      providerType: providerType.toUpperCase() as TaskProviderType,
+      projectId: projectId?.trim() || undefined,
+      projectName: projectName?.trim() || undefined,
+      staleDays: parsedStaleDays,
+      limit: parsedLimit,
+      offset: parsedOffset,
     });
   }
 
@@ -312,7 +345,9 @@ export class ExternalTasksController {
 
       return { task };
     } catch (error) {
-      this.logger.warn(`External task create failed [${requestId}] ${this.formatErrorForLog(error)}`);
+      this.logger.warn(
+        `External task create failed [${requestId}] ${this.formatErrorForLog(error)}`,
+      );
       throw error;
     }
   }
@@ -324,18 +359,14 @@ export class ExternalTasksController {
     @Body(new ZodValidationPipe(UpdateTaskSchema))
     body: z.infer<typeof UpdateTaskSchema>,
   ) {
-    const task = await this.externalTasksService.updateInProvider(
-      id,
-      user.organizationId,
-      {
-        title: body.title,
-        description: body.description,
-        status: body.status as NormalizedTaskStatus | undefined,
-        priority: body.priority,
-        assigneeExternalId: body.assigneeExternalId ?? undefined,
-        dueDate: body.dueDate === null ? null : body.dueDate ? new Date(body.dueDate) : undefined,
-      },
-    );
+    const task = await this.externalTasksService.updateInProvider(id, user.organizationId, {
+      title: body.title,
+      description: body.description,
+      status: body.status as NormalizedTaskStatus | undefined,
+      priority: body.priority,
+      assigneeExternalId: body.assigneeExternalId ?? undefined,
+      dueDate: body.dueDate === null ? null : body.dueDate ? new Date(body.dueDate) : undefined,
+    });
 
     return { task };
   }
