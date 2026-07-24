@@ -151,6 +151,16 @@ export interface TaskInsightResponse {
   stale: boolean;
 }
 
+export interface TaskStreamStepInfo {
+  id: string;
+  key: string;
+  label: string;
+  status: 'started' | 'complete' | 'error';
+  source: 'system' | 'context' | 'tool' | 'model';
+  toolCallId?: string;
+  detail?: string;
+}
+
 export interface TaskChatStreamEvent {
   type:
     | 'chunk'
@@ -163,6 +173,7 @@ export interface TaskChatStreamEvent {
     | 'conversation_id';
   content?: string;
   error?: string;
+  step?: TaskStreamStepInfo;
   toolCall?: {
     id: string;
     name: string;

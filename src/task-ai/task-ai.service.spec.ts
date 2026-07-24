@@ -8,6 +8,7 @@ jest.mock('@paralleldrive/cuid2', () => ({
 import { TaskAiService } from './task-ai.service';
 import type { AutonomyDecision } from '../common/clients/gateway-memory.client';
 import type { PendingTaskAction } from './pending-action.types';
+import type { TaskChatStreamEvent } from './task-ai.types';
 
 const learningDecision: AutonomyDecision = {
   allowed: false,
@@ -84,6 +85,19 @@ describe('TaskAiService integration context helpers', () => {
       providerType?: 'LINEAR' | 'JIRA',
     ) => Record<string, unknown>;
     buildProviderMentionGuidance: (mentions?: string[]) => string;
+    createProgressStep: (
+      id: string,
+      key: string,
+      label: string,
+      status: 'started' | 'complete' | 'error',
+      source: 'system' | 'context' | 'tool' | 'model',
+      toolCallId?: string,
+    ) => Record<string, unknown>;
+    getToolProgressLabel: (toolName: string) => string;
+    withAgentProgress: (
+      events: AsyncIterable<TaskChatStreamEvent>,
+      conversationId: string,
+    ) => AsyncGenerator<TaskChatStreamEvent>;
   };
 
   it('returns a Jira-specific connect prompt when the request surface is Jira', () => {
@@ -100,6 +114,72 @@ describe('TaskAiService integration context helpers', () => {
     expect(service.buildProviderMentionGuidance(['posthog', 'linear'])).toContain(
       'PostHog, Linear',
     );
+  });
+
+  it('emits the shared structured progress contract for task tools', () => {
+    expect(
+      service.createProgressStep(
+        'tool-1',
+        'searchTasks',
+        service.getToolProgressLabel('searchTasks'),
+        'started',
+        'tool',
+        'tool-1',
+      ),
+    ).toEqual({
+      type: 'step',
+      step: {
+        id: 'tool-1',
+        key: 'searchTasks',
+        label: 'Searching tasks',
+        status: 'started',
+        source: 'tool',
+        toolCallId: 'tool-1',
+      },
+    });
+  });
+
+  it('wraps provider tool events with ordered progress and completion', async () => {
+    async function* providerEvents(): AsyncGenerator<TaskChatStreamEvent> {
+      yield {
+        type: 'tool_call',
+        toolCall: {
+          id: 'tool-1',
+          name: 'searchTasks',
+          arguments: {},
+        },
+      };
+      yield {
+        type: 'tool_result',
+        toolResult: {
+          id: 'tool-1',
+          name: 'searchTasks',
+          result: { tasks: [] },
+        },
+      };
+      yield { type: 'chunk', content: 'Done' };
+    }
+
+    const events: TaskChatStreamEvent[] = [];
+    for await (const event of service.withAgentProgress(providerEvents(), 'task-conv-1')) {
+      events.push(event);
+    }
+
+    expect(
+      events.map((event) =>
+        event.type === 'step' ? `${event.step?.key}:${event.step?.status}` : event.type,
+      ),
+    ).toEqual([
+      'generate_answer:started',
+      'searchTasks:started',
+      'tool_call',
+      'searchTasks:complete',
+      'tool_result',
+      'chunk',
+      'generate_answer:complete',
+      'done',
+    ]);
+    expect(events.at(-1)).toEqual({ type: 'done', content: 'task-conv-1' });
   });
 });
 
