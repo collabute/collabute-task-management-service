@@ -1,7 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { generateText, Output, NoObjectGeneratedError } from 'ai';
 import { z } from 'zod';
-import { VercelAiService, type LlmAnalyticsContext } from '../ai/vercel-ai.service';
+import { OpenRouterService, type LlmAnalyticsContext } from '../ai/openrouter.service';
 import { PosthogAnalyticsService } from '../ai/posthog-analytics.service';
 import { DEFAULT_MODEL } from '../common/constants';
 const AUTO_ASSIGN_AI_TIMEOUT_MS = 12_000;
@@ -50,7 +50,7 @@ export class AutoAssignService {
   private readonly logger = new Logger(AutoAssignService.name);
 
   constructor(
-    private readonly ai: VercelAiService,
+    private readonly ai: OpenRouterService,
     private readonly analytics: PosthogAnalyticsService,
   ) {}
 
@@ -60,8 +60,8 @@ export class AutoAssignService {
     graphContext: GraphMemberContext[],
     organizationId: string,
   ): Promise<AssigneeSuggestion[]> {
-    if (!this.ai.getGateway()) {
-      this.logger.warn('AI gateway not available — skipping auto-assign');
+    if (!this.ai.getProvider()) {
+      this.logger.warn('OpenRouter not available — skipping auto-assign');
       return [];
     }
 

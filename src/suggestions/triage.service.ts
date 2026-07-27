@@ -3,7 +3,7 @@ import { ConfigService } from '@nestjs/config';
 import { eq, inArray } from 'drizzle-orm';
 import { generateText, Output } from 'ai';
 import { z } from 'zod';
-import { VercelAiService } from '../ai';
+import { OpenRouterService } from '../ai';
 import { DrizzleService } from '../database/drizzle.service';
 import { taskSuggestions } from '../database/schema';
 import { LinearApiService } from '../linear/linear-api.service';
@@ -47,7 +47,7 @@ export class TriageService {
   private readonly serviceKey: string;
 
   constructor(
-    private readonly aiService: VercelAiService,
+    private readonly aiService: OpenRouterService,
     private readonly drizzle: DrizzleService,
     private readonly linearApi: LinearApiService,
     private readonly configService: ConfigService,
@@ -145,13 +145,13 @@ Return a JSON array of objects with: suggestionId, tier, reason (1 sentence), sc
       memoryAddendum,
     );
 
-    const gateway = this.aiService.getGateway();
-    if (!gateway) {
+    const provider = this.aiService.getProvider();
+    if (!provider) {
       return this.ruleBasedTriage(suggestions);
     }
 
     const { output } = await generateText({
-      model: gateway.languageModel(DEFAULT_MODEL),
+      model: this.aiService.getLanguageModel(DEFAULT_MODEL),
       system: systemPrompt,
       messages: [{ role: 'user', content: userPrompt }],
       output: Output.array({ element: TriageResultSchema }),

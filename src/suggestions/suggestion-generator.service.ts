@@ -2,7 +2,7 @@ import { Injectable, Logger } from '@nestjs/common';
 import { eq, and } from 'drizzle-orm';
 import { generateText, Output } from 'ai';
 import { z } from 'zod';
-import { VercelAiService, PosthogAnalyticsService, type LlmAnalyticsContext } from '../ai';
+import { OpenRouterService, PosthogAnalyticsService, type LlmAnalyticsContext } from '../ai';
 import {
   TASK_ANALYTICS_EVENTS,
   trackTaskEvent,
@@ -135,7 +135,7 @@ export class SuggestionGeneratorService {
   private readonly logger = new Logger(SuggestionGeneratorService.name);
 
   constructor(
-    private readonly aiService: VercelAiService,
+    private readonly aiService: OpenRouterService,
     private readonly analytics: PosthogAnalyticsService,
     private readonly drizzle: DrizzleService,
     private readonly assigneeResolver: AssigneeResolverService,
@@ -542,8 +542,8 @@ export class SuggestionGeneratorService {
     graphContext: SuggestionGraphContext | null,
     memoryAddendum?: string,
   ): Promise<EnhancedAISuggestion[]> {
-    if (!this.aiService.getGateway()) {
-      throw new Error('AI gateway not available');
+    if (!this.aiService.getProvider()) {
+      throw new Error('OpenRouter not available');
     }
 
     const systemPrompt = this.buildSystemPrompt();

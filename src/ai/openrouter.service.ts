@@ -1,9 +1,13 @@
 import { Injectable, Logger, OnModuleDestroy } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { generateText, streamText, createGateway, Output, stepCountIs, type ModelMessage } from 'ai';
+import { generateText, streamText, Output, stepCountIs, type ModelMessage } from 'ai';
 import { withTracing } from '@posthog/ai';
 import { PostHog } from 'posthog-node';
 import type { ZodSchema } from 'zod';
+import {
+  createOpenRouterProvider,
+  OPENROUTER_CHAT_MODEL,
+} from './openrouter-provider';
 
 export interface ChatCompletionRequest {
   model: string;
@@ -48,24 +52,22 @@ export interface LlmAnalyticsContext {
 }
 
 @Injectable()
-export class VercelAiService implements OnModuleDestroy {
-  private readonly logger = new Logger(VercelAiService.name);
+export class OpenRouterService implements OnModuleDestroy {
+  private readonly logger = new Logger(OpenRouterService.name);
   private readonly apiKey: string;
-  private readonly gateway: ReturnType<typeof createGateway> | null;
+  private readonly provider: ReturnType<typeof createOpenRouterProvider> | null;
   private readonly posthogClient: PostHog | null;
 
   constructor(private readonly configService: ConfigService) {
-    this.apiKey = this.configService.get<string>('AI_GATEWAY_API_KEY', '');
+    this.apiKey = this.configService.get<string>('OPENROUTER_API_KEY', '');
     const posthogApiKey = this.configService.get<string>('POSTHOG_PROJECT_API_KEY', '');
     const posthogHost = this.configService.get<string>('POSTHOG_HOST', 'https://us.i.posthog.com');
 
     if (!this.apiKey) {
-      this.logger.warn('AI_GATEWAY_API_KEY not configured - AI features disabled');
-      this.gateway = null;
+      this.logger.warn('OPENROUTER_API_KEY not configured - AI features disabled');
+      this.provider = null;
     } else {
-      this.gateway = createGateway({
-        apiKey: this.apiKey,
-      });
+      this.provider = createOpenRouterProvider(this.apiKey);
     }
 
     if (!posthogApiKey) {
@@ -94,19 +96,24 @@ export class VercelAiService implements OnModuleDestroy {
   getLanguageModel(
     modelId: string,
     analytics?: LlmAnalyticsContext,
-  ): ReturnType<ReturnType<typeof createGateway>['languageModel']> {
-    if (!this.gateway) {
-      throw new Error('AI Gateway not configured');
+  ): ReturnType<ReturnType<typeof createOpenRouterProvider>['chat']> {
+    if (!this.provider) {
+      throw new Error('OpenRouter not configured');
     }
-    return this.withPosthogTracing(this.gateway.languageModel(modelId), analytics);
+    if (modelId !== OPENROUTER_CHAT_MODEL) {
+      this.logger.warn(
+        `Ignoring non-compliant model "${modelId}"; using ${OPENROUTER_CHAT_MODEL}`,
+      );
+    }
+    return this.withPosthogTracing(this.provider.chat(OPENROUTER_CHAT_MODEL), analytics);
   }
 
   isAvailable(): boolean {
-    return this.gateway !== null;
+    return this.provider !== null;
   }
 
-  getGateway(): ReturnType<typeof createGateway> | null {
-    return this.gateway;
+  getProvider(): ReturnType<typeof createOpenRouterProvider> | null {
+    return this.provider;
   }
 
   async onModuleDestroy(): Promise<void> {
@@ -141,14 +148,14 @@ export class VercelAiService implements OnModuleDestroy {
 
   /**
    * Generate complete text response using AI SDK generateText
-   * Model format: "provider/model" (e.g., "fireworks/kimi-k2.5")
+   * The requested model is centrally pinned to openai/gpt-5.6-terra.
    */
   async generateChatText(request: ChatCompletionRequest): Promise<string> {
-    if (!this.gateway) {
-      throw new Error('AI Gateway not configured');
+    if (!this.provider) {
+      throw new Error('OpenRouter not configured');
     }
 
-    this.logger.debug(`Generating chat response: model=${request.model}`);
+    this.logger.debug(`Generating chat response: model=${OPENROUTER_CHAT_MODEL}`);
 
     const model = this.getLanguageModel(request.model, request.analytics);
 
@@ -167,13 +174,13 @@ export class VercelAiService implements OnModuleDestroy {
    * Yields StreamEvent objects matching the desktop's ChatStreamEvent shape.
    */
   async *streamChatWithTools(request: ChatWithToolsRequest): AsyncGenerator<StreamEvent> {
-    if (!this.gateway) {
-      yield { type: 'error', error: 'AI Gateway not configured' };
+    if (!this.provider) {
+      yield { type: 'error', error: 'OpenRouter not configured' };
       return;
     }
 
     this.logger.debug(
-      `Streaming chat with tools: model=${request.model}, tools=${Object.keys(request.tools).join(', ')}`,
+      `Streaming chat with tools: model=${OPENROUTER_CHAT_MODEL}, tools=${Object.keys(request.tools).join(', ')}`,
     );
 
     const model = this.getLanguageModel(request.model, request.analytics);
@@ -256,11 +263,11 @@ export class VercelAiService implements OnModuleDestroy {
   async generateStructuredOutput<T>(
     request: ChatCompletionRequest & { schema: ZodSchema<T> },
   ): Promise<T> {
-    if (!this.gateway) {
-      throw new Error('AI Gateway not configured');
+    if (!this.provider) {
+      throw new Error('OpenRouter not configured');
     }
 
-    this.logger.debug(`Generating structured output: model=${request.model}`);
+    this.logger.debug(`Generating structured output: model=${OPENROUTER_CHAT_MODEL}`);
 
     const model = this.getLanguageModel(request.model, request.analytics);
 

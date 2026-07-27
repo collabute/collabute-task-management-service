@@ -8,7 +8,7 @@ The Task Management Service provides bi-directional sync with external task prov
 src/
 ├── ai/                       # AI integration
 │   ├── ai.module.ts
-│   ├── vercel-ai.service.ts  # Vercel AI Gateway client
+│   ├── openrouter.service.ts # OpenRouter AI SDK client
 │   └── index.ts
 │
 ├── providers/                # Multi-provider abstraction
@@ -307,8 +307,9 @@ DATABASE_URL=postgresql://...
 # Redis
 REDIS_URL=redis://...
 
-# AI Gateway
-AI_GATEWAY_API_KEY=your-vercel-ai-key
+# OpenRouter
+OPENROUTER_API_KEY=sk-or-v1-your-openrouter-key
+# Text generation is pinned to openai/gpt-5.6-terra
 
 # Linear
 LINEAR_CLIENT_ID=xxx
@@ -335,7 +336,7 @@ bun run tsc --noEmit
 
 ## Deployment Notes
 
-1. Ensure `AI_GATEWAY_API_KEY` is set for suggestion generation
+1. Ensure `OPENROUTER_API_KEY` is set for suggestion generation
 2. Configure Linear webhook URL: `https://api.collabute.com/api/webhooks/linear`
 3. Store `LINEAR_WEBHOOK_SECRET` securely
 4. Run database migrations via gateway first
