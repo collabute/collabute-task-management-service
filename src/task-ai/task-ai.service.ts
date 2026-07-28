@@ -302,7 +302,16 @@ export class TaskAiService {
 
   private async getActiveTaskProvider(
     organizationId: string,
+    preferredTaskProvider?: TaskProviderPreference,
   ): Promise<{ provider: 'LINEAR' | 'JIRA' | null; error?: string }> {
+    if (preferredTaskProvider) {
+      const preferredConnection = await this.externalTasksService.getConnection(
+        organizationId,
+        preferredTaskProvider as TaskProviderType,
+      );
+      if (preferredConnection) return { provider: preferredTaskProvider };
+    }
+
     // Check Jira first (same order as meeting service)
     const jiraConn = await this.externalTasksService.getConnection(
       organizationId,
@@ -401,21 +410,32 @@ export class TaskAiService {
   private async resolveTaskId(
     organizationId: string,
     taskIdentifier: string,
+    providerType?: TaskProviderPreference,
+    currentTaskId?: string,
   ): Promise<{ taskId: string; taskKey?: string } | null> {
     const trimmed = taskIdentifier.trim();
     if (!trimmed) return null;
 
-    // Try direct lookup first
-    const task = await this.externalTasksService.getTask(trimmed, organizationId).catch(() => null);
-    if (task) {
-      return { taskId: task.id, taskKey: task.externalKey };
+    let identifierToResolve = trimmed;
+    if (currentTaskId) {
+      const currentTask = await this.externalTasksService
+        .getTask(currentTaskId, organizationId)
+        .catch(() => null);
+      if (
+        currentTask &&
+        (currentTask.id === trimmed ||
+          currentTask.externalKey?.toUpperCase() === trimmed.toUpperCase())
+      ) {
+        identifierToResolve = currentTask.externalKey;
+      }
     }
 
-    // Search by external key
-    const { tasks } = await this.externalTasksService.listTasks(organizationId, { limit: 50 });
-    const upper = trimmed.toUpperCase();
-    const found = tasks.find((t) => t.externalKey?.toUpperCase() === upper || t.id === trimmed);
-    return found ? { taskId: found.id, taskKey: found.externalKey } : null;
+    const task = await this.externalTasksService.getTaskByIdentifier(
+      organizationId,
+      identifierToResolve,
+      providerType,
+    );
+    return task ? { taskId: task.id, taskKey: task.externalKey } : null;
   }
 
   // ══════════════════════════════════════════════════════════════
@@ -765,6 +785,7 @@ export class TaskAiService {
             userContext,
             args as Record<string, unknown>,
             sessionContext?.taskProviderType,
+            sessionContext?.taskId,
           );
         },
       },
@@ -781,6 +802,7 @@ export class TaskAiService {
             userContext,
             args as Record<string, unknown>,
             sessionContext?.taskProviderType,
+            sessionContext?.taskId,
           );
         },
       },
@@ -821,7 +843,10 @@ export class TaskAiService {
     args: Record<string, unknown>,
     preferredTaskProvider?: TaskProviderPreference,
   ): Promise<Record<string, unknown>> {
-    const { provider } = await this.getActiveTaskProvider(userContext.organizationId);
+    const { provider } = await this.getActiveTaskProvider(
+      userContext.organizationId,
+      preferredTaskProvider,
+    );
     if (!provider) return this.createNotConnectedResponse('task_preview', preferredTaskProvider);
 
     const title = String(args.title ?? '').trim();
@@ -895,7 +920,10 @@ export class TaskAiService {
     args: Record<string, unknown>,
     preferredTaskProvider?: TaskProviderPreference,
   ): Promise<Record<string, unknown>> {
-    const { provider } = await this.getActiveTaskProvider(userContext.organizationId);
+    const { provider } = await this.getActiveTaskProvider(
+      userContext.organizationId,
+      preferredTaskProvider,
+    );
     if (!provider) {
       return this.createNotConnectedResponse('bulk_task_preview', preferredTaskProvider);
     }
@@ -984,14 +1012,23 @@ export class TaskAiService {
     userContext: UserContext,
     args: Record<string, unknown>,
     preferredTaskProvider?: TaskProviderPreference,
+    currentTaskId?: string,
   ): Promise<Record<string, unknown>> {
-    const { provider } = await this.getActiveTaskProvider(userContext.organizationId);
+    const { provider } = await this.getActiveTaskProvider(
+      userContext.organizationId,
+      preferredTaskProvider,
+    );
     if (!provider) return this.createNotConnectedResponse('task_preview', preferredTaskProvider);
 
     const taskIdentifier = String(args.taskIdentifier ?? '').trim();
     if (!taskIdentifier) return { type: 'task_preview', error: 'Task identifier is required' };
 
-    const resolved = await this.resolveTaskId(userContext.organizationId, taskIdentifier);
+    const resolved = await this.resolveTaskId(
+      userContext.organizationId,
+      taskIdentifier,
+      provider,
+      currentTaskId,
+    );
     if (!resolved) return { type: 'task_preview', error: `Task "${taskIdentifier}" not found` };
 
     const task = await this.externalTasksService.getTask(resolved.taskId);
@@ -1057,8 +1094,12 @@ export class TaskAiService {
     userContext: UserContext,
     args: Record<string, unknown>,
     preferredTaskProvider?: TaskProviderPreference,
+    currentTaskId?: string,
   ): Promise<Record<string, unknown>> {
-    const { provider } = await this.getActiveTaskProvider(userContext.organizationId);
+    const { provider } = await this.getActiveTaskProvider(
+      userContext.organizationId,
+      preferredTaskProvider,
+    );
     if (!provider) return this.createNotConnectedResponse('task_preview', preferredTaskProvider);
 
     const taskIdentifier = String(args.taskIdentifier ?? '').trim();
@@ -1067,7 +1108,12 @@ export class TaskAiService {
       return { type: 'task_preview', error: 'Task identifier and assignee email are required' };
     }
 
-    const resolved = await this.resolveTaskId(userContext.organizationId, taskIdentifier);
+    const resolved = await this.resolveTaskId(
+      userContext.organizationId,
+      taskIdentifier,
+      provider,
+      currentTaskId,
+    );
     if (!resolved) return { type: 'task_preview', error: `Task "${taskIdentifier}" not found` };
 
     const assigneeResolved = await this.resolveAssigneeExternalId(
