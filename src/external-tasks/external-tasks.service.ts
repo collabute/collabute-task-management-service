@@ -444,6 +444,57 @@ export class ExternalTasksService {
   }
 
   /**
+   * Resolve a writable task by its Collabute ID or provider key.
+   *
+   * Joining the active provider connection prevents an obsolete cache row
+   * from being selected after an integration is reconnected.
+   */
+  async getTaskByIdentifier(
+    organizationId: string,
+    taskIdentifier: string,
+    providerType?: TaskProviderType,
+  ): Promise<ExternalTask | null> {
+    const trimmed = taskIdentifier.trim();
+    if (!trimmed) return null;
+
+    const conditions = [
+      eq(externalTasks.organizationId, organizationId),
+      or(
+        eq(externalTasks.id, trimmed),
+        sql`upper(${externalTasks.externalKey}) = ${trimmed.toUpperCase()}`,
+      ),
+    ];
+    if (providerType) {
+      conditions.push(eq(externalTasks.providerType, providerType));
+    }
+
+    try {
+      const [row] = await this.drizzle.db
+        .select({ task: externalTasks })
+        .from(externalTasks)
+        .innerJoin(
+          taskProviderConnections,
+          and(
+            eq(taskProviderConnections.id, externalTasks.connectionId),
+            eq(taskProviderConnections.organizationId, organizationId),
+            eq(taskProviderConnections.providerType, externalTasks.providerType),
+          ),
+        )
+        .where(and(...conditions))
+        .orderBy(desc(externalTasks.externalUpdatedAt), desc(externalTasks.updatedAt))
+        .limit(1);
+
+      return row?.task ?? null;
+    } catch (error) {
+      this.logger.error(
+        `Failed to resolve task identifier ${trimmed} for org ${organizationId}`,
+        error instanceof Error ? error.stack : String(error),
+      );
+      throw new InternalServerErrorException('Failed to retrieve task');
+    }
+  }
+
+  /**
    * Get external task by external ID and connection
    */
   async getTaskByExternalId(

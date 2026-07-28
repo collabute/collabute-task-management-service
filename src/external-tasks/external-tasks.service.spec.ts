@@ -23,7 +23,7 @@ import {
   type ExternalTaskSyncStatus,
 } from './external-task-sync-status.util';
 import { ExternalTasksService } from './external-tasks.service';
-import { externalTasks, providerUserMappings } from '../database/schema';
+import { externalTasks, providerUserMappings, taskProviderConnections } from '../database/schema';
 import * as drizzleOrm from 'drizzle-orm';
 
 describe('ExternalTasksService sync status mapping', () => {
@@ -37,8 +37,7 @@ describe('ExternalTasksService sync status mapping', () => {
   };
 
   it('maps connection fields to ExternalTaskSyncStatus', () => {
-    const status: ExternalTaskSyncStatus =
-      mapConnectionToExternalTaskSyncStatus(mockConnection);
+    const status: ExternalTaskSyncStatus = mapConnectionToExternalTaskSyncStatus(mockConnection);
 
     expect(status).toEqual({
       inProgress: true,
@@ -130,6 +129,41 @@ function createExternalTask(overrides: Partial<Record<string, unknown>> = {}) {
     ...overrides,
   } as never;
 }
+
+describe('ExternalTasksService writable task resolution', () => {
+  it('resolves an exact provider key only through the active organization connection', async () => {
+    const task = createExternalTask({
+      id: 'active-task-row',
+      externalKey: 'COL-547',
+      connectionId: 'active-linear-connection',
+    });
+    const selectLimit = jest.fn().mockResolvedValue([{ task }]);
+    const selectOrderBy = jest.fn(() => ({ limit: selectLimit }));
+    const selectWhere = jest.fn(() => ({ orderBy: selectOrderBy }));
+    const selectInnerJoin = jest.fn(() => ({ where: selectWhere }));
+    const selectFrom = jest.fn(() => ({ innerJoin: selectInnerJoin }));
+    const select = jest.fn(() => ({ from: selectFrom }));
+    const drizzle = {
+      db: { select },
+      mocks: {
+        select,
+        selectFrom,
+        selectInnerJoin,
+        selectWhere,
+        selectOrderBy,
+        selectLimit,
+      },
+    };
+    const service = createService(drizzle as never);
+
+    await expect(
+      service.getTaskByIdentifier('org_1', 'col-547', 'LINEAR' as never),
+    ).resolves.toEqual(task);
+    expect(selectFrom).toHaveBeenCalledWith(externalTasks);
+    expect(selectInnerJoin).toHaveBeenCalledWith(taskProviderConnections, expect.anything());
+    expect(selectLimit).toHaveBeenCalledWith(1);
+  });
+});
 
 describe('ExternalTasksService reminder queries', () => {
   describe('getTasksNeedingDueSoonReminder', () => {

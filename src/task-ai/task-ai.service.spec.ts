@@ -400,3 +400,178 @@ describe('TaskAiService trust autonomy helpers', () => {
     );
   });
 });
+
+describe('TaskAiService task-detail mutations', () => {
+  type TaskDetailMutationHarness = {
+    externalTasksService: {
+      getConnection: jest.Mock;
+      getTask: jest.Mock;
+      getTaskByIdentifier: jest.Mock;
+      listTasks: jest.Mock;
+    };
+    redis: {
+      isAvailable: jest.Mock;
+      setJSON: jest.Mock;
+    };
+    gatewayMemory: {
+      evaluateTrust: jest.Mock;
+    };
+    executePrepareUpdateTask: (
+      context: typeof userContext,
+      args: Record<string, unknown>,
+      preferredTaskProvider?: 'LINEAR' | 'JIRA',
+      currentTaskId?: string,
+    ) => Promise<Record<string, unknown>>;
+  };
+
+  function createTaskDetailMutationHarness() {
+    const currentTask = {
+      id: 'task-current',
+      externalKey: 'COL-547',
+      providerType: 'LINEAR',
+      title: 'Original title',
+      description: 'Original description',
+      status: 'IN_PROGRESS',
+      priority: 'MEDIUM',
+      dueDate: null,
+      assigneeName: 'Ada',
+    };
+    const harness = Object.create(TaskAiService.prototype) as unknown as TaskDetailMutationHarness;
+    harness.externalTasksService = {
+      getConnection: jest.fn(async (_organizationId: string, providerType: string) =>
+        providerType === 'LINEAR' ? { id: 'linear-connection' } : null,
+      ),
+      getTask: jest.fn(async (taskId: string) => (taskId === currentTask.id ? currentTask : null)),
+      getTaskByIdentifier: jest.fn().mockResolvedValue(currentTask),
+      listTasks: jest.fn().mockResolvedValue({
+        tasks: Array.from({ length: 50 }, (_, index) => ({
+          ...currentTask,
+          id: `recent-task-${index}`,
+          externalKey: `COL-${index}`,
+        })),
+        total: 1_319,
+      }),
+    };
+    harness.redis = {
+      isAvailable: jest.fn(() => true),
+      setJSON: jest.fn().mockResolvedValue(undefined),
+    };
+    harness.gatewayMemory = {
+      evaluateTrust: jest.fn().mockResolvedValue(learningDecision),
+    };
+    return { harness, currentTask };
+  }
+
+  it('prepares an update for the open task even when it is outside the recent-task window', async () => {
+    const { harness, currentTask } = createTaskDetailMutationHarness();
+
+    await expect(
+      harness.executePrepareUpdateTask(
+        userContext,
+        {
+          taskIdentifier: currentTask.externalKey,
+          description: 'Clearer description',
+        },
+        'LINEAR',
+        currentTask.id,
+      ),
+    ).resolves.toMatchObject({
+      type: 'task_preview',
+      action: 'update',
+      taskIdentifier: 'COL-547',
+      proposedChanges: {
+        description: 'Clearer description',
+      },
+      requiresConfirmation: true,
+    });
+  });
+
+  it('targets the active provider row when the open task came from a stale connection', async () => {
+    const { harness, currentTask } = createTaskDetailMutationHarness();
+    const staleTask = {
+      ...currentTask,
+      id: 'stale-task-row',
+      connectionId: 'stale-linear-connection',
+    };
+    const activeTask = {
+      ...currentTask,
+      id: 'active-task-row',
+      connectionId: 'linear-connection',
+    };
+    harness.externalTasksService.getTask.mockImplementation(async (taskId: string) => {
+      if (taskId === staleTask.id) return staleTask;
+      if (taskId === activeTask.id) return activeTask;
+      return null;
+    });
+    harness.externalTasksService.getTaskByIdentifier = jest.fn().mockResolvedValue(activeTask);
+
+    await harness.executePrepareUpdateTask(
+      userContext,
+      {
+        taskIdentifier: staleTask.externalKey,
+        description: 'Clearer description',
+      },
+      'LINEAR',
+      staleTask.id,
+    );
+
+    expect(harness.redis.setJSON).toHaveBeenCalledWith(
+      expect.any(String),
+      expect.objectContaining({
+        providerType: 'LINEAR',
+        payload: expect.objectContaining({
+          taskId: activeTask.id,
+          taskKey: 'COL-547',
+        }),
+      }),
+      expect.any(Number),
+    );
+  });
+
+  it('keeps a Linear task mutation on Linear when Jira is also connected', async () => {
+    const { harness, currentTask } = createTaskDetailMutationHarness();
+    harness.externalTasksService.getConnection.mockImplementation(
+      async (_organizationId: string, providerType: string) => ({
+        id: `${providerType.toLowerCase()}-connection`,
+        providerType,
+      }),
+    );
+
+    await harness.executePrepareUpdateTask(
+      userContext,
+      {
+        taskIdentifier: currentTask.externalKey,
+        description: 'Clearer description',
+      },
+      'LINEAR',
+      currentTask.id,
+    );
+
+    expect(harness.redis.setJSON).toHaveBeenCalledWith(
+      expect.any(String),
+      expect.objectContaining({
+        providerType: 'LINEAR',
+      }),
+      expect.any(Number),
+    );
+  });
+
+  it('does not misreport a resolver outage as a missing task', async () => {
+    const { harness, currentTask } = createTaskDetailMutationHarness();
+    harness.externalTasksService.getTaskByIdentifier.mockRejectedValue(
+      new Error('task lookup database unavailable'),
+    );
+
+    await expect(
+      harness.executePrepareUpdateTask(
+        userContext,
+        {
+          taskIdentifier: currentTask.externalKey,
+          description: 'Clearer description',
+        },
+        'LINEAR',
+        currentTask.id,
+      ),
+    ).rejects.toThrow('task lookup database unavailable');
+  });
+});
