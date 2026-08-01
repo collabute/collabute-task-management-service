@@ -9,6 +9,7 @@ import {
 import type { Request, Response } from 'express';
 import { randomUUID } from 'node:crypto';
 import { TRANSIENT_DB_USER_MESSAGE } from '../utils/db-transient-retry';
+import { safeRequestPath } from '../utils/safe-request-path';
 
 interface ErrorResponse {
   success: false;
@@ -31,21 +32,17 @@ export class HttpExceptionFilter implements ExceptionFilter {
     const request = ctx.getRequest<Request>();
     const response = ctx.getResponse<Response>();
     const requestId = this.getRequestId(request);
+    const path = safeRequestPath(request.url);
 
     response.setHeader('x-request-id', requestId);
 
     const status =
       exception instanceof HttpException ? exception.getStatus() : HttpStatus.INTERNAL_SERVER_ERROR;
     const error = this.getErrorObject(exception, status);
-    const logMessage = exception instanceof Error ? exception.message : error.message;
-
     if (status >= 500) {
-      this.logger.error(
-        `${request.method} ${request.url} [${requestId}] - ${status} ${logMessage}`,
-        exception instanceof Error ? exception.stack : undefined,
-      );
+      this.logger.error(`${request.method} ${path} [${requestId}] - ${status}`);
     } else {
-      this.logger.warn(`${request.method} ${request.url} [${requestId}] - ${status} ${error.message}`);
+      this.logger.warn(`${request.method} ${path} [${requestId}] - ${status}`);
     }
 
     const payload: ErrorResponse = {
@@ -53,7 +50,7 @@ export class HttpExceptionFilter implements ExceptionFilter {
       error,
       requestId,
       timestamp: new Date().toISOString(),
-      path: request.url,
+      path,
     };
 
     response.status(status).json(payload);
@@ -93,8 +90,8 @@ export class HttpExceptionFilter implements ExceptionFilter {
           details:
             status >= HttpStatus.INTERNAL_SERVER_ERROR
               ? undefined
-              : response.details ??
-                (nestedError && 'details' in nestedError ? nestedError.details : undefined),
+              : (response.details ??
+                (nestedError && 'details' in nestedError ? nestedError.details : undefined)),
         };
       }
 
@@ -121,10 +118,7 @@ export class HttpExceptionFilter implements ExceptionFilter {
     if (status >= HttpStatus.INTERNAL_SERVER_ERROR) {
       // Allowlist only the known friendly transient-DB 503 message; all other
       // 5xx messages (incl. raw 502/503/504 exception text) are sanitized.
-      if (
-        status === HttpStatus.SERVICE_UNAVAILABLE &&
-        message === TRANSIENT_DB_USER_MESSAGE
-      ) {
+      if (status === HttpStatus.SERVICE_UNAVAILABLE && message === TRANSIENT_DB_USER_MESSAGE) {
         return message;
       }
 
