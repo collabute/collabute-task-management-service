@@ -9,6 +9,11 @@ const INTERNAL_CONTEXT_HEADER = 'x-collabute-internal-context';
 const MAX_CLOCK_SKEW_MS = 5_000;
 
 interface SignedInternalContext {
+  version?: number;
+  audience?: string;
+  method?: string;
+  path?: string;
+  jti?: string;
   userId?: string;
   organizationId?: string;
   userRole?: string;
@@ -44,6 +49,7 @@ export class InternalAuthGuard implements CanActivate {
     const signedContext = this.verifySignedContext(
       request.headers[INTERNAL_CONTEXT_HEADER] as string | undefined,
     );
+    this.validateRequestBinding(signedContext, request);
 
     const userId = signedContext.userId;
     const organizationId = signedContext.organizationId;
@@ -109,5 +115,22 @@ export class InternalAuthGuard implements CanActivate {
     }
 
     return payload;
+  }
+
+  private validateRequestBinding(payload: SignedInternalContext, request: Request): void {
+    if (payload.version === undefined) return;
+
+    const normalizedPath = ((request.originalUrl || request.url || '/').split('?')[0] || '/')
+      .replace(/^\/api/, '')
+      .replace(/\/{2,}/g, '/');
+    if (
+      payload.version !== 2 ||
+      payload.audience !== 'task' ||
+      payload.method !== request.method?.toUpperCase() ||
+      payload.path !== normalizedPath ||
+      !payload.jti
+    ) {
+      throw new UnauthorizedException('Invalid signed internal context binding');
+    }
   }
 }

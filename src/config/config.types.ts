@@ -23,53 +23,55 @@ const optionalUrlString = () =>
     })
     .pipe(z.string().url().optional());
 
-export const envSchema = z.object({
-  // Server
-  PORT: z.coerce.number().default(3004),
-  NODE_ENV: z.enum(['development', 'production', 'test']).default('development'),
+export const envSchema = z
+  .object({
+    // Server
+    PORT: z.coerce.number().default(3004),
+    NODE_ENV: z.enum(['development', 'production', 'test']).default('development'),
 
-  // Database
-  DATABASE_URL: urlString(),
+    // Database
+    DATABASE_URL: urlString(),
 
-  // Redis
-  REDIS_URL: urlString(),
+    // Redis
+    REDIS_URL: urlString(),
 
-  // Token Encryption
-  ENCRYPTION_KEY: z.string().min(32),
+    // Token Encryption
+    ENCRYPTION_KEY: z.string().min(32),
 
-  // Linear OAuth
-  LINEAR_CLIENT_ID: z.string().optional(),
-  LINEAR_CLIENT_SECRET: z.string().optional(),
+    // Linear OAuth
+    LINEAR_CLIENT_ID: z.string().optional(),
+    LINEAR_CLIENT_SECRET: z.string().optional(),
 
-  // URLs
-  APP_URL: optionalUrlString().default('http://localhost:3004'),
-  FRONTEND_URL: optionalUrlString().default('http://localhost:3001'),
-  API_GATEWAY_URL: optionalUrlString(),
-  MEETING_SERVICE_URL: optionalUrlString(),
+    // URLs
+    APP_URL: optionalUrlString().default('http://localhost:3004'),
+    FRONTEND_URL: optionalUrlString().default('http://localhost:3001'),
+    API_GATEWAY_URL: optionalUrlString(),
+    MEETING_SERVICE_URL: optionalUrlString(),
 
-  // Internal Service Authentication
-  INTERNAL_SERVICE_KEY: z.string().optional(),
-  POSTHOG_PROJECT_API_KEY: z.string().optional(),
-  POSTHOG_HOST: optionalUrlString(),
+    // Internal Service Authentication
+    INTERNAL_SERVICE_KEY: z.string().min(32).optional(),
+    POSTHOG_PROJECT_API_KEY: z.string().optional(),
+    POSTHOG_HOST: optionalUrlString(),
 
-  // AI model override — set DEFAULT_MODEL to switch all LLM calls at once
-  DEFAULT_MODEL: z.string().optional(),
+    // AI model override — set DEFAULT_MODEL to switch all LLM calls at once
+    DEFAULT_MODEL: z.string().optional(),
 
-  // CORS
-  CORS_ORIGINS: z.string().optional(),
+    // CORS
+    CORS_ORIGINS: z.string().optional(),
 
-  // Inngest
-  INNGEST_EVENT_KEY: z.string().optional(),
-  INNGEST_SIGNING_KEY: z.string().optional(),
-}).superRefine((env, ctx) => {
-  if (env.NODE_ENV === 'production' && !env.INTERNAL_SERVICE_KEY) {
-    ctx.addIssue({
-      code: z.ZodIssueCode.custom,
-      path: ['INTERNAL_SERVICE_KEY'],
-      message: 'INTERNAL_SERVICE_KEY is required in production',
-    });
-  }
-});
+    // Inngest
+    INNGEST_EVENT_KEY: z.string().optional(),
+    INNGEST_SIGNING_KEY: z.string().optional(),
+  })
+  .superRefine((env, ctx) => {
+    if (env.NODE_ENV === 'production' && !env.INTERNAL_SERVICE_KEY) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['INTERNAL_SERVICE_KEY'],
+        message: 'INTERNAL_SERVICE_KEY is required in production',
+      });
+    }
+  });
 
 export type EnvConfig = z.infer<typeof envSchema>;
 
