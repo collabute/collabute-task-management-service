@@ -88,6 +88,26 @@ describe('InternalAuthGuard', () => {
     expect(() => guard.canActivate(context)).toThrow('Invalid signed internal context signature');
   });
 
+  it('rejects a gateway v2 context with the wrong service audience', () => {
+    const now = Date.now();
+    const { context, request } = createContext({
+      'x-collabute-internal-context': signContext({
+        version: 2,
+        audience: 'meeting',
+        method: 'GET',
+        path: '/tasks',
+        jti: 'request-1',
+        userId: 'user-1',
+        organizationId: 'org-1',
+        iat: now,
+        exp: now + 60_000,
+      }),
+    });
+    Object.assign(request, { method: 'GET', originalUrl: '/tasks' });
+
+    expect(() => guard.canActivate(context)).toThrow('Invalid signed internal context binding');
+  });
+
   it('rejects expired signed contexts', () => {
     const now = Date.now();
     const { context } = createContext({
