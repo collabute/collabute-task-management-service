@@ -18,8 +18,10 @@ import {
   or,
   isNotNull,
   isNull,
+  ilike,
   notInArray,
   inArray,
+  getTableColumns,
 } from 'drizzle-orm';
 import { DrizzleService } from '../database';
 import {
@@ -34,6 +36,7 @@ import { TokenEncryptionService, LinearTokenService } from '../common';
 import { GatewayMemoryClient } from '../common/clients/gateway-memory.client';
 import { runDbWithTransientRetry } from '../common/utils/db-transient-retry';
 import { ContextPublisherService } from '../context-graph/context-publisher.service';
+import { normalizeBacklogRiskActivityAt } from './backlog-risk.util';
 import { shouldPublishBlockerTransition } from './blocker-signal.util';
 import { AutoAssignService, type AssigneeSuggestion } from './auto-assign.service';
 import {
@@ -72,6 +75,21 @@ export type { ExternalTaskSyncStatus } from './external-task-sync-status.util';
 export interface TaskReminderCandidate {
   task: ExternalTask;
   userId: string;
+}
+
+export interface BacklogRiskTask {
+  id: string;
+  externalKey: string;
+  title: string;
+  description: string | null;
+  externalUrl: string;
+  status: NormalizedTaskStatus;
+  priority: NormalizedTaskPriority;
+  projectId: string | null;
+  projectName: string | null;
+  dueDate: Date | null;
+  activityAt: Date;
+  staleDays: number;
 }
 
 export const EXTERNAL_TASK_LIST_DEFAULT_LIMIT = 100;
@@ -381,32 +399,40 @@ export class ExternalTasksService {
 
     try {
       const whereClause = and(...conditions);
-      const { tasks, countResult } = await runDbWithTransientRetry(
+      const rows = await runDbWithTransientRetry(
         'list external tasks',
         () =>
-          this.drizzle.db.transaction(async (tx) => {
-            const tasks = await tx
-              .select()
-              .from(externalTasks)
-              .where(whereClause)
-              .orderBy(sql`${externalTasks.externalUpdatedAt} DESC NULLS LAST`)
-              .limit(limit)
-              .offset(offset);
-
-            const [countResult] = await tx
-              .select({ count: sql<number>`count(*)::int` })
-              .from(externalTasks)
-              .where(whereClause);
-
-            return { tasks, countResult };
-          }),
+          this.drizzle.db
+            .select({
+              ...getTableColumns(externalTasks),
+              totalCount: sql<number>`count(*) over()::int`,
+            })
+            .from(externalTasks)
+            .where(whereClause)
+            .orderBy(sql`${externalTasks.externalUpdatedAt} DESC NULLS LAST`)
+            .limit(limit)
+            .offset(offset),
         {
           logger: this.logger,
           throwServiceUnavailableOnPersistentFailure: false,
         },
       );
 
-      return { tasks, total: countResult?.count ?? 0 };
+      const tasks = rows.map(({ totalCount: _totalCount, ...task }) => task as ExternalTask);
+      let total = rows[0]?.totalCount ?? 0;
+
+      // A page beyond the end has no row to carry the window count. Preserve
+      // the existing pagination contract with a count fallback only for that
+      // uncommon non-dashboard case. Offset zero always remains one query.
+      if (rows.length === 0 && offset > 0) {
+        const [countResult] = await this.drizzle.db
+          .select({ count: sql<number>`count(*)::int` })
+          .from(externalTasks)
+          .where(whereClause);
+        total = countResult?.count ?? 0;
+      }
+
+      return { tasks, total };
     } catch (error) {
       const errorMessage =
         error instanceof Error ? `${error.name}: ${error.message}` : String(error);
@@ -415,6 +441,165 @@ export class ExternalTasksService {
         error instanceof Error ? error.stack : String(error),
       );
       throw new InternalServerErrorException('Failed to retrieve tasks');
+    }
+  }
+
+  /**
+   * Return the exact, bounded task population used by backlog-risk agents.
+   * Scoping to the active provider connection prevents duplicate cached issues
+   * from old/reconnected workspaces from inflating counts or tool payloads.
+   */
+  async getBacklogRiskTasks(
+    organizationId: string,
+    options: {
+      providerType: TaskProviderType;
+      projectId?: string;
+      projectName?: string;
+      staleDays: number;
+      limit: number;
+      offset: number;
+      missingDueDate?: boolean;
+    },
+  ): Promise<{
+    tasks: BacklogRiskTask[];
+    ownerlessTotal: number;
+    staleTotal: number;
+    criteria: {
+      providerType: TaskProviderType;
+      projectId: string | null;
+      projectName: string | null;
+      staleDays: number;
+      assignee: 'UNASSIGNED';
+      dueDate: 'ANY' | 'MISSING';
+      statusesExcluded: ['DONE', 'CANCELLED'];
+    };
+  }> {
+    const connection = await this.getConnection(organizationId, options.providerType);
+    const emptyCriteria = {
+      providerType: options.providerType,
+      projectId: options.projectId ?? null,
+      projectName: options.projectName ?? null,
+      staleDays: options.staleDays,
+      assignee: 'UNASSIGNED' as const,
+      dueDate: options.missingDueDate ? ('MISSING' as const) : ('ANY' as const),
+      statusesExcluded: ['DONE', 'CANCELLED'] as ['DONE', 'CANCELLED'],
+    };
+    if (!connection) {
+      return { tasks: [], ownerlessTotal: 0, staleTotal: 0, criteria: emptyCriteria };
+    }
+
+    const activityAt = sql<Date>`coalesce(${externalTasks.externalUpdatedAt}, ${externalTasks.externalCreatedAt}, ${externalTasks.createdAt})`;
+    const cutoff = new Date(Date.now() - options.staleDays * 24 * 60 * 60 * 1000);
+    const baseOwnerlessConditions = [
+      eq(externalTasks.organizationId, organizationId),
+      eq(externalTasks.connectionId, connection.id),
+      eq(externalTasks.providerType, options.providerType),
+      notInArray(externalTasks.status, ['DONE', 'CANCELLED']),
+      isNull(externalTasks.assigneeExternalId),
+      isNotNull(externalTasks.projectId),
+    ];
+    if (options.missingDueDate) {
+      baseOwnerlessConditions.push(isNull(externalTasks.dueDate));
+    }
+    if (options.projectId) {
+      baseOwnerlessConditions.push(eq(externalTasks.projectId, options.projectId));
+    }
+    if (options.projectName) {
+      baseOwnerlessConditions.push(ilike(externalTasks.projectName, options.projectName));
+    }
+    const baseOwnerlessWhere = and(...baseOwnerlessConditions);
+
+    const [selectedProject] = await this.drizzle.db
+      .select({
+        projectId: externalTasks.projectId,
+        projectName: sql<string | null>`max(${externalTasks.projectName})`,
+        staleTotal: sql<number>`count(*) filter (where ${activityAt} < ${cutoff})::int`,
+        ownerlessTotal: sql<number>`count(*)::int`,
+      })
+      .from(externalTasks)
+      .where(baseOwnerlessWhere)
+      .groupBy(externalTasks.projectId)
+      .orderBy(desc(sql`count(*) filter (where ${activityAt} < ${cutoff})`), desc(sql`count(*)`))
+      .limit(1);
+
+    if (!selectedProject?.projectId) {
+      return { tasks: [], ownerlessTotal: 0, staleTotal: 0, criteria: emptyCriteria };
+    }
+
+    const criteria = {
+      ...emptyCriteria,
+      projectId: selectedProject.projectId,
+      projectName: selectedProject.projectName,
+    };
+    const ownerlessWhere = and(
+      ...baseOwnerlessConditions,
+      eq(externalTasks.projectId, selectedProject.projectId),
+    );
+    const staleWhere = and(ownerlessWhere, lt(activityAt, cutoff));
+
+    try {
+      const [tasks, [ownerlessCount], [staleCount]] = await Promise.all([
+        this.drizzle.db
+          .select({
+            id: externalTasks.id,
+            externalKey: externalTasks.externalKey,
+            title: externalTasks.title,
+            description: externalTasks.description,
+            externalUrl: externalTasks.externalUrl,
+            status: externalTasks.status,
+            priority: externalTasks.priority,
+            projectId: externalTasks.projectId,
+            projectName: externalTasks.projectName,
+            dueDate: externalTasks.dueDate,
+            activityAt,
+          })
+          .from(externalTasks)
+          .where(staleWhere)
+          .orderBy(
+            asc(activityAt),
+            desc(sql`case ${externalTasks.priority}
+              when 'URGENT' then 5
+              when 'HIGH' then 4
+              when 'MEDIUM' then 3
+              when 'LOW' then 2
+              else 1
+            end`),
+          )
+          .limit(options.limit)
+          .offset(options.offset),
+        this.drizzle.db
+          .select({ count: sql<number>`count(*)::int` })
+          .from(externalTasks)
+          .where(ownerlessWhere),
+        this.drizzle.db
+          .select({ count: sql<number>`count(*)::int` })
+          .from(externalTasks)
+          .where(staleWhere),
+      ]);
+
+      return {
+        tasks: tasks.map((task) => {
+          const normalizedActivityAt = normalizeBacklogRiskActivityAt(task.activityAt, cutoff);
+
+          return {
+            ...task,
+            activityAt: normalizedActivityAt,
+            staleDays: Math.max(
+              options.staleDays,
+              Math.floor((Date.now() - normalizedActivityAt.getTime()) / (24 * 60 * 60 * 1000)),
+            ),
+          };
+        }),
+        ownerlessTotal: ownerlessCount?.count ?? 0,
+        staleTotal: staleCount?.count ?? 0,
+        criteria,
+      };
+    } catch (error) {
+      this.logger.error(
+        `Failed to get backlog-risk tasks for org ${organizationId}`,
+        error instanceof Error ? error.stack : String(error),
+      );
+      throw new InternalServerErrorException('Failed to retrieve backlog-risk tasks');
     }
   }
 

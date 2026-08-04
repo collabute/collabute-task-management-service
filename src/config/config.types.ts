@@ -56,6 +56,9 @@ export const envSchema = z
     // OpenRouter (all text-generation access)
     OPENROUTER_API_KEY: z.string().min(1).optional(),
 
+    // AI model override — set DEFAULT_MODEL to switch all LLM calls at once
+    DEFAULT_MODEL: z.string().optional(),
+
     // CORS
     CORS_ORIGINS: z.string().optional(),
 
