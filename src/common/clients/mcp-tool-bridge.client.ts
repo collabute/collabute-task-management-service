@@ -27,9 +27,15 @@ type McpToolName =
   | 'notion.search'
   | 'notion.get_page'
   | 'notion.get_data_source'
-  | 'notion.query_data_source';
+  | 'notion.query_data_source'
+  | 'gmail.get_profile'
+  | 'gmail.list_labels'
+  | 'gmail.search_messages'
+  | 'gmail.get_message'
+  | 'gmail.get_thread'
+  | 'gmail.get_attachment';
 
-type McpBridgeProvider = 'posthog' | 'notion';
+type McpBridgeProvider = 'posthog' | 'notion' | 'gmail';
 
 interface McpProviderConfig {
   prefix: string;
@@ -56,10 +62,19 @@ const PROVIDER_CONFIGS: Record<McpBridgeProvider, McpProviderConfig> = {
     scope: 'notion:read',
     mintScopes: ['notion:read'],
   },
+  gmail: {
+    prefix: 'gmail.',
+    integrationType: 'gmail',
+    integrationName: 'Gmail',
+    scope: 'gmail:read',
+    mintScopes: ['gmail:read'],
+  },
 };
 
 function providerForTool(toolName: McpToolName): McpProviderConfig {
-  return toolName.startsWith('notion.') ? PROVIDER_CONFIGS.notion : PROVIDER_CONFIGS.posthog;
+  if (toolName.startsWith('notion.')) return PROVIDER_CONFIGS.notion;
+  if (toolName.startsWith('gmail.')) return PROVIDER_CONFIGS.gmail;
+  return PROVIDER_CONFIGS.posthog;
 }
 
 const PROJECT_SCOPED_POSTHOG_TOOLS = new Set<McpToolName>([
@@ -249,6 +264,60 @@ export class McpToolBridgeClient {
         }),
         ctx,
         'notion.query_data_source',
+      ),
+    };
+  }
+
+  buildGmailTools(ctx: McpBridgeContext): Record<string, ToolDefinition> {
+    return {
+      gmailGetProfile: this.tool(
+        'Get the connected Gmail mailbox profile and message/thread counts. This is read-only and only accesses the current user mailbox.',
+        z.object({}),
+        ctx,
+        'gmail.get_profile',
+      ),
+      gmailListLabels: this.tool(
+        'List Gmail system and user labels in the current user mailbox. This is read-only.',
+        z.object({}),
+        ctx,
+        'gmail.list_labels',
+      ),
+      gmailSearchMessages: this.tool(
+        'Search the current user Gmail mailbox using Gmail search syntax, labels, and pagination. Returns email bodies and attachment metadata. Read-only.',
+        z.object({
+          query: z
+            .string()
+            .min(1)
+            .optional()
+            .describe('Gmail search syntax, for example from:alice newer_than:7d'),
+          labelIds: z.array(z.string().min(1)).max(25).optional(),
+          maxResults: z.number().int().min(1).max(25).optional(),
+          pageToken: z.string().min(1).optional(),
+        }),
+        ctx,
+        'gmail.search_messages',
+      ),
+      gmailGetMessage: this.tool(
+        'Read one Gmail message by ID, including headers, body, labels, and attachment metadata. Read-only.',
+        z.object({ messageId: z.string().min(1) }),
+        ctx,
+        'gmail.get_message',
+      ),
+      gmailGetThread: this.tool(
+        'Read a Gmail conversation thread by ID, including returned message bodies and attachment metadata. Read-only.',
+        z.object({ threadId: z.string().min(1) }),
+        ctx,
+        'gmail.get_thread',
+      ),
+      gmailGetAttachment: this.tool(
+        'Read bounded attachment bytes by Gmail message ID and attachment ID. Use message or thread attachment metadata first. Read-only.',
+        z.object({
+          messageId: z.string().min(1),
+          attachmentId: z.string().min(1),
+          maxBytes: z.number().int().min(1).max(1_000_000).optional(),
+        }),
+        ctx,
+        'gmail.get_attachment',
       ),
     };
   }

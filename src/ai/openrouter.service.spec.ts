@@ -1,13 +1,19 @@
 import { ConfigService } from '@nestjs/config';
-import { createGateway, generateText, streamText } from 'ai';
-import { VercelAiService, type StreamEvent } from './vercel-ai.service';
+import { generateText, streamText } from 'ai';
+import { OpenRouterService, type StreamEvent } from './openrouter.service';
 
 jest.mock('ai', () => ({
-  createGateway: jest.fn(),
   generateText: jest.fn(),
   streamText: jest.fn(),
   stepCountIs: jest.fn(() => ({ type: 'step-count' })),
   Output: { object: jest.fn() },
+}));
+
+jest.mock('./openrouter-provider', () => ({
+  OPENROUTER_CHAT_MODEL: 'openai/gpt-5.6-terra',
+  createOpenRouterProvider: jest.fn(() => ({
+    chat: jest.fn(() => ({ modelId: 'openai/gpt-5.6-terra' })),
+  })),
 }));
 
 jest.mock('@posthog/ai', () => ({
@@ -18,7 +24,6 @@ jest.mock('posthog-node', () => ({
   PostHog: jest.fn(),
 }));
 
-const mockedCreateGateway = jest.mocked(createGateway);
 const mockedGenerateText = jest.mocked(generateText);
 const mockedStreamText = jest.mocked(streamText);
 
@@ -26,12 +31,9 @@ async function* streamParts(parts: unknown[]): AsyncGenerator<unknown> {
   for (const part of parts) yield part;
 }
 
-describe('VercelAiService tool completion contract', () => {
+describe('OpenRouterService tool completion contract', () => {
   beforeEach(() => {
     jest.clearAllMocks();
-    mockedCreateGateway.mockReturnValue({
-      languageModel: jest.fn().mockReturnValue({ modelId: 'test-model' }),
-    } as never);
   });
 
   it('returns and persists a final answer after a tool-only completion', async () => {
@@ -60,9 +62,9 @@ describe('VercelAiService tool completion contract', () => {
       text: 'Start with COL-419 because it carries compliance risk.',
     } as never);
     const onFinish = jest.fn();
-    const service = new VercelAiService({
+    const service = new OpenRouterService({
       get: jest.fn((key: string, fallback?: unknown) => {
-        if (key === 'AI_GATEWAY_API_KEY') return 'test-ai-key';
+        if (key === 'OPENROUTER_API_KEY') return 'test-ai-key';
         if (key === 'POSTHOG_PROJECT_API_KEY') return '';
         return fallback;
       }),
@@ -70,7 +72,7 @@ describe('VercelAiService tool completion contract', () => {
 
     const events: StreamEvent[] = [];
     for await (const event of service.streamChatWithTools({
-      model: 'gateway/test-model',
+      model: 'openai/gpt-5.6-terra',
       messages: [{ role: 'user', content: 'Prioritize the ownerless backlog.' }],
       tools: {
         searchTasks: {

@@ -1,7 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { generateText, Output } from 'ai';
 import { z } from 'zod';
-import { VercelAiService, PosthogAnalyticsService, type LlmAnalyticsContext } from '../ai';
+import { OpenRouterService, PosthogAnalyticsService, type LlmAnalyticsContext } from '../ai';
 import type { SuggestionWithDetails } from './suggestion.types';
 import { DEFAULT_MODEL } from '../common/constants';
 
@@ -45,7 +45,7 @@ export class NotificationGeneratorService {
   private readonly logger = new Logger(NotificationGeneratorService.name);
 
   constructor(
-    private readonly aiService: VercelAiService,
+    private readonly aiService: OpenRouterService,
     private readonly analytics: PosthogAnalyticsService,
   ) {}
 
@@ -140,8 +140,8 @@ Rules:
 Output JSON: { "title": "...", "description": "..." }`;
 
     try {
-      if (!this.aiService.getGateway()) {
-        throw new Error('AI gateway not available');
+      if (!this.aiService.getProvider()) {
+        throw new Error('OpenRouter not available');
       }
 
       const analytics: LlmAnalyticsContext = {

@@ -53,6 +53,9 @@ export const envSchema = z
     POSTHOG_PROJECT_API_KEY: z.string().optional(),
     POSTHOG_HOST: optionalUrlString(),
 
+    // OpenRouter (all text-generation access)
+    OPENROUTER_API_KEY: z.string().min(1).optional(),
+
     // AI model override — set DEFAULT_MODEL to switch all LLM calls at once
     DEFAULT_MODEL: z.string().optional(),
 

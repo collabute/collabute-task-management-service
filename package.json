@@ -34,6 +34,7 @@
     "db:studio": "drizzle-kit studio"
   },
   "dependencies": {
+    "@ai-sdk/openai": "^3.0.54",
     "@nestjs/common": "^11.1.19",
     "@nestjs/config": "^4.0.4",
     "@nestjs/core": "^11.1.19",
@@ -87,8 +88,8 @@
     "overrides": {
       "@opentelemetry/propagator-jaeger": "2.10.0",
       "body-parser": "2.3.0",
-      "brace-expansion": "5.0.8",
-      "fast-uri": "3.1.4",
+      "brace-expansion": "5.0.9",
+      "fast-uri": "3.1.5",
       "js-yaml@>=3.0.0 <4.0.0": "3.15.0",
       "js-yaml@>=4.0.0 <5.0.0": "4.3.0",
       "lodash": "4.18.1",
