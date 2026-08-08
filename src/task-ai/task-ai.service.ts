@@ -9,6 +9,7 @@ import { externalTaskComments } from '../database/schema/external-task-comments'
 import { taskConversations } from '../database/schema/task-conversations';
 import { taskListConversations } from '../database/schema/task-list-conversations';
 import { ExternalTasksService } from '../external-tasks/external-tasks.service';
+import { TaskDestinationService } from '../task-destination';
 import { RedisService } from '../redis/redis.service';
 import {
   GatewayMemoryClient,
@@ -95,6 +96,7 @@ export class TaskAiService {
     private readonly aiService: OpenRouterService,
     private readonly drizzle: DrizzleService,
     private readonly externalTasksService: ExternalTasksService,
+    private readonly taskDestination: TaskDestinationService,
     private readonly redis: RedisService,
     private readonly gatewayMemory: GatewayMemoryClient,
     private readonly mcpToolBridge: McpToolBridgeClient,
@@ -303,29 +305,21 @@ export class TaskAiService {
   private async getActiveTaskProvider(
     organizationId: string,
     preferredTaskProvider?: TaskProviderPreference,
-  ): Promise<{ provider: 'LINEAR' | 'JIRA' | null; error?: string }> {
+  ): Promise<{ provider: TaskProviderType | null; error?: string }> {
     if (preferredTaskProvider) {
       const preferredConnection = await this.externalTasksService.getConnection(
         organizationId,
         preferredTaskProvider as TaskProviderType,
       );
       if (preferredConnection) return { provider: preferredTaskProvider };
+      return {
+        provider: null,
+        error: `${preferredTaskProvider} is not connected`,
+      };
     }
 
-    // Check Jira first (same order as meeting service)
-    const jiraConn = await this.externalTasksService.getConnection(
-      organizationId,
-      'JIRA' as TaskProviderType,
-    );
-    if (jiraConn) return { provider: 'JIRA' };
-
-    const linearConn = await this.externalTasksService.getConnection(
-      organizationId,
-      'LINEAR' as TaskProviderType,
-    );
-    if (linearConn) return { provider: 'LINEAR' };
-
-    return { provider: null, error: 'No task provider connected' };
+    const provider = await this.taskDestination.resolveExecutionProvider(organizationId);
+    return { provider };
   }
 
   private createNotConnectedResponse(type: string, providerType?: TaskProviderPreference) {
