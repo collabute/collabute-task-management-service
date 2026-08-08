@@ -1298,7 +1298,9 @@ export class TaskAiService {
 
     await this.redis.del(`${PENDING_ACTION_KEY_PREFIX}${pendingId}`);
 
-    const providerType = pending.providerType ?? ('LINEAR' as TaskProviderType);
+    const providerType =
+      pending.providerType ??
+      (await this.taskDestination.resolveExecutionProvider(pending.organizationId));
 
     try {
       let result: Record<string, unknown>;

@@ -3,7 +3,7 @@ import { createId } from '@paralleldrive/cuid2';
 import { and, desc, eq, ilike, or, sql } from 'drizzle-orm';
 import { DrizzleService } from '../../database';
 import { externalTasks } from '../../database/schema/external-tasks';
-import { users } from '../../database/schema/references';
+import { members, users } from '../../database/schema/references';
 import {
   TaskProvider,
   TaskProviderType,
@@ -37,34 +37,50 @@ export class CollabuteTaskProvider implements TaskProvider {
   }
 
   async createTask(input: CreateTaskInput): Promise<NormalizedTask> {
-    const externalId = createId();
-    const externalKey = await this.nextTaskKey();
+    const assigneeUserId = input.assigneeUserId ?? input.assigneeExternalId ?? null;
+    const assignee = await this.resolveAssignee(assigneeUserId);
     const now = new Date();
-    const assignee = await this.resolveAssignee(input.assigneeUserId);
 
-    return {
-      id: externalId,
-      externalId,
-      externalKey,
-      externalUrl: `collabute://tasks/${externalId}`,
-      title: input.title,
-      description: input.description ?? null,
-      status: DEFAULT_STATUS,
-      priority: input.priority ?? DEFAULT_PRIORITY,
-      assigneeUserId: assignee.userId,
-      assigneeExternalId: assignee.userId,
-      assigneeName: assignee.name,
-      assigneeAvatarUrl: assignee.image,
-      reporterExternalId: null,
-      dueDate: input.dueDate ?? null,
-      projectId: undefined,
-      projectName: undefined,
-      providerMetadata: { source: 'collabute-native' },
-      externalCreatedAt: now,
-      externalUpdatedAt: now,
-      lastSyncedAt: now,
-      syncDirection: 'outbound',
-    };
+    return this.drizzle.db.transaction(async (tx) => {
+      await tx.execute(
+        sql`SELECT pg_advisory_xact_lock(hashtext(${`collabute-task-key:${this.config.organizationId}`}))`,
+      );
+
+      const externalKey = await this.nextTaskKeyInTransaction(tx);
+      const externalId = createId();
+
+      const [row] = await tx
+        .insert(externalTasks)
+        .values({
+          providerType: 'COLLABUTE',
+          connectionId: this.config.connectionId,
+          externalId,
+          externalKey,
+          externalUrl: `collabute://tasks/${externalId}`,
+          title: input.title,
+          description: input.description ?? null,
+          status: DEFAULT_STATUS,
+          priority: input.priority ?? DEFAULT_PRIORITY,
+          assigneeUserId: assignee.userId,
+          assigneeExternalId: assignee.userId,
+          assigneeName: assignee.name,
+          assigneeAvatarUrl: assignee.image,
+          dueDate: input.dueDate ?? null,
+          providerMetadata: { source: 'collabute-native' },
+          syncDirection: 'outbound',
+          lastSyncedAt: now,
+          externalCreatedAt: now,
+          externalUpdatedAt: now,
+          organizationId: this.config.organizationId,
+        })
+        .returning();
+
+      if (!row) {
+        throw new Error('Failed to create Collabute task');
+      }
+
+      return this.toNormalizedTask(row);
+    });
   }
 
   async updateTask(externalId: string, updates: UpdateTaskInput): Promise<NormalizedTask> {
@@ -226,7 +242,24 @@ export class CollabuteTaskProvider implements TaskProvider {
   }
 
   async getUsers(_projectId?: string): Promise<ProviderUser[]> {
-    return [];
+    const rows = await this.drizzle.db
+      .select({
+        id: users.id,
+        email: users.email,
+        name: users.name,
+        image: users.image,
+      })
+      .from(members)
+      .innerJoin(users, eq(users.id, members.userId))
+      .where(eq(members.organizationId, this.config.organizationId));
+
+    return rows.map((row) => ({
+      externalId: row.id,
+      email: row.email,
+      displayName: row.name?.trim() || row.email,
+      avatarUrl: row.image ?? undefined,
+      active: true,
+    }));
   }
 
   async getProjects(): Promise<ProviderProject[]> {
@@ -257,8 +290,10 @@ export class CollabuteTaskProvider implements TaskProvider {
     return String(providerPriority) as NormalizedTaskPriority;
   }
 
-  private async nextTaskKey(): Promise<string> {
-    const [latest] = await this.drizzle.db
+  private async nextTaskKeyInTransaction(
+    tx: Pick<DrizzleService['db'], 'select'>,
+  ): Promise<string> {
+    const [latest] = await tx
       .select({ externalKey: externalTasks.externalKey })
       .from(externalTasks)
       .where(

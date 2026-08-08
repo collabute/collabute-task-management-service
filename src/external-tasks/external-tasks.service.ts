@@ -28,6 +28,7 @@ import {
   externalTasks,
   taskProviderConnections,
   providerUserMappings,
+  users,
   type ExternalTask,
   type TaskProviderConnection,
 } from '../database/schema';
@@ -425,6 +426,47 @@ export class ExternalTasksService {
       .where(eq(taskProviderConnections.id, connectionId));
   }
 
+  private async hydrateCollabuteAssigneeAvatars<T extends ExternalTask>(
+    tasks: T[],
+  ): Promise<T[]> {
+    const needsHydration = tasks.filter(
+      (task) =>
+        task.providerType === 'COLLABUTE' &&
+        !task.assigneeAvatarUrl &&
+        task.assigneeUserId,
+    );
+    if (needsHydration.length === 0) {
+      return tasks;
+    }
+
+    const userIds = [...new Set(needsHydration.map((task) => task.assigneeUserId!))];
+    const userRows = await this.drizzle.db
+      .select({ id: users.id, image: users.image })
+      .from(users)
+      .where(inArray(users.id, userIds));
+
+    const imageByUserId = new Map(
+      userRows.map((row) => [row.id, row.image ?? null] as const),
+    );
+
+    return tasks.map((task) => {
+      if (
+        task.providerType !== 'COLLABUTE' ||
+        task.assigneeAvatarUrl ||
+        !task.assigneeUserId
+      ) {
+        return task;
+      }
+
+      const image = imageByUserId.get(task.assigneeUserId);
+      if (!image) {
+        return task;
+      }
+
+      return { ...task, assigneeAvatarUrl: image };
+    });
+  }
+
   /**
    * List cached external tasks for an organization
    */
@@ -477,7 +519,9 @@ export class ExternalTasksService {
         },
       );
 
-      const tasks = rows.map(({ totalCount: _totalCount, ...task }) => task as ExternalTask);
+      const tasks = await this.hydrateCollabuteAssigneeAvatars(
+        rows.map(({ totalCount: _totalCount, ...task }) => task as ExternalTask),
+      );
       let total = rows[0]?.totalCount ?? 0;
 
       // A page beyond the end has no row to carry the window count. Preserve
@@ -677,7 +721,10 @@ export class ExternalTasksService {
         )
         .limit(1);
 
-      return task ?? null;
+      if (!task) return null;
+
+      const [hydrated] = await this.hydrateCollabuteAssigneeAvatars([task]);
+      return hydrated ?? null;
     } catch (error) {
       this.logger.error(
         `Failed to get task ${taskId}`,
@@ -1114,7 +1161,10 @@ export class ExternalTasksService {
       projectId?: string;
     },
   ): Promise<ExternalTask> {
-    const connection = await this.getConnection(organizationId, providerType);
+    const isCollabute = providerType === 'COLLABUTE';
+    const connection = isCollabute
+      ? await this.ensureCollabuteConnection(organizationId)
+      : await this.getConnection(organizationId, providerType);
     if (!connection) {
       throw new NotFoundException(`No ${providerType} connection found`);
     }
@@ -1124,8 +1174,8 @@ export class ExternalTasksService {
         ? null
         : await this.getProviderForConnection(connection, organizationId);
 
-    const projectId = input.projectId ?? connection.defaultProjectId;
-    if (!projectId) {
+    const projectId = isCollabute ? undefined : (input.projectId ?? connection.defaultProjectId);
+    if (!isCollabute && !projectId) {
       throw new Error('No project/team ID specified');
     }
 
@@ -1136,36 +1186,39 @@ export class ExternalTasksService {
           hasDescription: Boolean(input.description),
           priority: input.priority,
           dueDate: input.dueDate?.toISOString(),
-          projectId,
+          projectId: projectId ?? null,
           projectIdSource: input.projectId ? 'request' : 'connection_default',
           hasAssigneeExternalId: Boolean(input.assigneeExternalId),
         },
       )}`,
     );
 
+    const createInput = {
+      title: input.title,
+      description: input.description,
+      priority: input.priority,
+      assigneeExternalId: input.assigneeExternalId,
+      assigneeUserId: isCollabute ? input.assigneeExternalId : undefined,
+      dueDate: input.dueDate,
+      projectId: projectId ?? undefined,
+    };
+
     const created =
       providerType === ('LINEAR' as TaskProviderType)
         ? await this.runLinearOperationWithTokenPolicy(
             organizationId,
             connection,
-            (resolvedProvider) =>
-              resolvedProvider.createTask({
-                title: input.title,
-                description: input.description,
-                priority: input.priority,
-                assigneeExternalId: input.assigneeExternalId,
-                dueDate: input.dueDate,
-                projectId,
-              }),
+            (resolvedProvider) => resolvedProvider.createTask(createInput),
           )
-        : await provider!.createTask({
-            title: input.title,
-            description: input.description,
-            priority: input.priority,
-            assigneeExternalId: input.assigneeExternalId,
-            dueDate: input.dueDate,
-            projectId,
-          });
+        : await provider!.createTask(createInput);
+
+    if (isCollabute) {
+      const cached = await this.cacheProviderTask(organizationId, connection, created);
+      this.logger.log(
+        `External provider create succeeded provider=${providerType} organizationId=${organizationId} externalKey=${created.externalKey}`,
+      );
+      return cached;
+    }
 
     // Cache the created task
     const [inserted] = await this.drizzle.db
@@ -1678,7 +1731,10 @@ export class ExternalTasksService {
     organizationId: string,
     providerType: TaskProviderType,
   ): Promise<Array<{ externalId: string; displayName: string; email: string | null }>> {
-    const connection = await this.getConnection(organizationId, providerType);
+    const connection =
+      providerType === 'COLLABUTE'
+        ? await this.ensureCollabuteConnection(organizationId)
+        : await this.getConnection(organizationId, providerType);
     if (!connection) {
       return [];
     }

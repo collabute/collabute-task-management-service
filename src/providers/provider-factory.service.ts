@@ -1,4 +1,5 @@
 import { Injectable, Logger } from '@nestjs/common';
+import { DrizzleService } from '../database';
 import {
   TaskProvider,
   TaskProviderFactory as ITaskProviderFactory,
@@ -20,7 +21,7 @@ export class TaskProviderFactoryService implements ITaskProviderFactory {
     'COLLABUTE',
   ]);
 
-  constructor(private readonly collabuteProvider: CollabuteTaskProvider) {}
+  constructor(private readonly drizzle: DrizzleService) {}
 
   private getCacheKey(organizationId: string, providerType: TaskProviderType): string {
     return `${organizationId}:${providerType}`;
@@ -77,8 +78,9 @@ export class TaskProviderFactoryService implements ITaskProviderFactory {
       }
 
       case 'COLLABUTE': {
-        await this.collabuteProvider.initialize(config);
-        return this.collabuteProvider;
+        const provider = new CollabuteTaskProvider(this.drizzle);
+        await provider.initialize(config);
+        return provider;
       }
 
       case 'ASANA':
