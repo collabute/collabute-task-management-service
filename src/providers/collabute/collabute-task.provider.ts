@@ -79,7 +79,7 @@ export class CollabuteTaskProvider implements TaskProvider {
         : existing.assigneeUserId;
     const assignee = assigneeUserId
       ? await this.resolveAssignee(assigneeUserId)
-      : { userId: null, name: null };
+      : { userId: null, name: null, image: null };
 
     const now = new Date();
     const next: NormalizedTask = {

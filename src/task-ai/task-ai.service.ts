@@ -404,7 +404,7 @@ export class TaskAiService {
   private async resolveTaskId(
     organizationId: string,
     taskIdentifier: string,
-    providerType?: TaskProviderPreference,
+    providerType?: TaskProviderType,
     currentTaskId?: string,
   ): Promise<{ taskId: string; taskKey?: string } | null> {
     const trimmed = taskIdentifier.trim();
