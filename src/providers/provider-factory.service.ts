@@ -7,13 +7,20 @@ import {
 } from './types';
 import { LinearTaskProvider } from './linear';
 import { JiraTaskProvider } from './jira';
+import { CollabuteTaskProvider } from './collabute';
 
 @Injectable()
 export class TaskProviderFactoryService implements ITaskProviderFactory {
   private readonly logger = new Logger(TaskProviderFactoryService.name);
   private readonly providers = new Map<string, TaskProvider>();
 
-  private readonly supportedProviders: Set<TaskProviderType> = new Set(['LINEAR', 'JIRA']);
+  private readonly supportedProviders: Set<TaskProviderType> = new Set([
+    'LINEAR',
+    'JIRA',
+    'COLLABUTE',
+  ]);
+
+  constructor(private readonly collabuteProvider: CollabuteTaskProvider) {}
 
   private getCacheKey(organizationId: string, providerType: TaskProviderType): string {
     return `${organizationId}:${providerType}`;
@@ -23,13 +30,11 @@ export class TaskProviderFactoryService implements ITaskProviderFactory {
     providerType: TaskProviderType,
     config: ProviderConnectionConfig,
   ): Promise<TaskProvider> {
-    // OAuth credentials rotate via refresh/reconnect and should never use stale cached providers.
     if (providerType === 'LINEAR' || providerType === 'JIRA') {
       return this.createProvider(providerType, config);
     }
 
     const cacheKey = this.getCacheKey(config.organizationId, providerType);
-
     const cached = this.providers.get(cacheKey);
     if (cached) {
       return cached;
@@ -37,9 +42,7 @@ export class TaskProviderFactoryService implements ITaskProviderFactory {
 
     const provider = await this.createProvider(providerType, config);
     this.providers.set(cacheKey, provider);
-
     this.logger.log(`Created ${providerType} provider for org ${config.organizationId}`);
-
     return provider;
   }
 
@@ -71,6 +74,11 @@ export class TaskProviderFactoryService implements ITaskProviderFactory {
           jiraProvider.setCloudId(config.providerWorkspaceId);
         }
         return jiraProvider;
+      }
+
+      case 'COLLABUTE': {
+        await this.collabuteProvider.initialize(config);
+        return this.collabuteProvider;
       }
 
       case 'ASANA':

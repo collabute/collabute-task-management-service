@@ -133,6 +133,16 @@ export class ExternalTasksService {
     connection: TaskProviderConnection,
     organizationId: string,
   ) {
+    if (connection.providerType === 'COLLABUTE') {
+      const config: ProviderConnectionConfig = {
+        organizationId,
+        connectionId: connection.id,
+        accessToken: 'native',
+        providerWorkspaceId: connection.providerWorkspaceId,
+      };
+      return this.providerFactory.getProvider('COLLABUTE', config);
+    }
+
     let resolvedConnection = connection;
 
     if (!this.linearToken.isTokenValid(connection.tokenExpiresAt)) {
@@ -263,6 +273,44 @@ export class ExternalTasksService {
   }
 
   /**
+   * Ensure the org has a synthetic Collabute native task connection.
+   */
+  async ensureCollabuteConnection(
+    organizationId: string,
+  ): Promise<TaskProviderConnection> {
+    const existing = await this.getConnection(organizationId, 'COLLABUTE');
+    if (existing) {
+      return existing;
+    }
+
+    const encryptedToken = this.tokenEncryption.encrypt('collabute-native');
+    const inserted = await this.drizzle.db
+      .insert(taskProviderConnections)
+      .values({
+        organizationId,
+        providerType: 'COLLABUTE',
+        providerWorkspaceId: organizationId,
+        providerWorkspaceName: 'Collabute',
+        accessToken: encryptedToken,
+        syncEnabled: false,
+        defaultProjectName: 'Collabute Tasks',
+      })
+      .onConflictDoNothing()
+      .returning();
+
+    if (inserted[0]) {
+      return inserted[0];
+    }
+
+    const created = await this.getConnection(organizationId, 'COLLABUTE');
+    if (!created) {
+      throw new InternalServerErrorException('Failed to initialize Collabute task storage');
+    }
+
+    return created;
+  }
+
+  /**
    * Get an initialized provider and connection for suggestion execution.
    * Resolves connection from connectionId or the org's default provider connection.
    */
@@ -274,6 +322,12 @@ export class ExternalTasksService {
     provider: TaskProvider;
     connection: TaskProviderConnection;
   } | null> {
+    if (providerType === 'COLLABUTE') {
+      const connection = await this.ensureCollabuteConnection(organizationId);
+      const provider = await this.getProviderForConnection(connection, organizationId);
+      return { provider, connection };
+    }
+
     let connection: TaskProviderConnection | null;
     if (connectionId) {
       const [conn] = await this.drizzle.db
@@ -333,6 +387,11 @@ export class ExternalTasksService {
     organizationId: string,
     providerType: TaskProviderType = 'LINEAR' as TaskProviderType,
   ): Promise<ExternalTaskSyncStatus> {
+    if (providerType === 'COLLABUTE') {
+      const connection = await this.ensureCollabuteConnection(organizationId);
+      return mapConnectionToExternalTaskSyncStatus(connection);
+    }
+
     const connection = await this.getConnection(organizationId, providerType);
     if (!connection) {
       return disconnectedExternalTaskSyncStatus(providerType);

@@ -14,3 +14,4 @@ export * from './suggestions';
 
 // Reference tables (read-only)
 export * from './references';
+export * from './organization-settings';

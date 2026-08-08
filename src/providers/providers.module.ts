@@ -1,10 +1,11 @@
 import { Module } from '@nestjs/common';
+import { DatabaseModule } from '../database';
 import { TaskProviderFactoryService } from './provider-factory.service';
-import { LinearTaskProvider } from './linear';
-import { JiraTaskProvider } from './jira';
+import { CollabuteTaskProvider } from './collabute';
 
 @Module({
-  providers: [TaskProviderFactoryService, LinearTaskProvider, JiraTaskProvider],
-  exports: [TaskProviderFactoryService, LinearTaskProvider, JiraTaskProvider],
+  imports: [DatabaseModule],
+  providers: [TaskProviderFactoryService, CollabuteTaskProvider],
+  exports: [TaskProviderFactoryService, CollabuteTaskProvider],
 })
 export class ProvidersModule {}

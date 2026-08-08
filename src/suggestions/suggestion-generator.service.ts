@@ -26,6 +26,7 @@ import { AssigneeResolverService } from './assignee-resolver.service';
 import { resolveDate } from './date-resolver';
 import { LinearApiService } from '../linear/linear-api.service';
 import { ExternalTasksService } from '../external-tasks/external-tasks.service';
+import { TaskDestinationService } from '../task-destination';
 import { ContextPublisherService } from '../context-graph/context-publisher.service';
 import { GatewayMemoryClient } from '../common';
 import { resolveTranscriptCitation } from './resolve-transcript-citation';
@@ -141,6 +142,7 @@ export class SuggestionGeneratorService {
     private readonly assigneeResolver: AssigneeResolverService,
     private readonly linearApi: LinearApiService,
     private readonly externalTasks: ExternalTasksService,
+    private readonly taskDestination: TaskDestinationService,
     private readonly contextPublisher: ContextPublisherService,
     private readonly gatewayMemory: GatewayMemoryClient,
   ) {}
@@ -432,8 +434,17 @@ export class SuggestionGeneratorService {
   ): Promise<GenerateSuggestionsInput> {
     const enriched = { ...input };
 
-    // Resolve providerType and connectionId when missing - use org's Linear connection
-    if (!enriched.providerType || !enriched.connectionId) {
+    const executionProvider = await this.taskDestination.resolveExecutionProvider(
+      input.organizationId,
+      enriched.providerType,
+    );
+
+    if (executionProvider === 'COLLABUTE') {
+      const connection = await this.externalTasks.ensureCollabuteConnection(input.organizationId);
+      enriched.providerType = 'COLLABUTE';
+      enriched.connectionId = connection.id;
+      enriched.targetProjectId = undefined;
+    } else if (!enriched.providerType || !enriched.connectionId) {
       const [connection] = await this.drizzle.db
         .select({
           id: taskProviderConnections.id,
@@ -444,17 +455,46 @@ export class SuggestionGeneratorService {
         .where(
           and(
             eq(taskProviderConnections.organizationId, input.organizationId),
-            eq(taskProviderConnections.providerType, 'LINEAR'),
+            eq(taskProviderConnections.providerType, executionProvider),
           ),
         )
         .limit(1);
 
-      if (connection?.providerType === 'LINEAR') {
-        enriched.providerType = 'LINEAR';
+      if (connection) {
+        enriched.providerType = connection.providerType;
         enriched.connectionId = connection.id;
         enriched.targetProjectId =
           enriched.targetProjectId ?? connection.defaultProjectId ?? undefined;
       }
+    }
+
+    if (executionProvider === 'COLLABUTE') {
+      if (!enriched.existingTasks?.length) {
+        try {
+          const result = await this.externalTasks.listTasks(input.organizationId, {
+            providerType: 'COLLABUTE',
+            limit: 100,
+          });
+
+          enriched.existingTasks = result.tasks.map(
+            (t): ExistingTaskContext => ({
+              id: t.id,
+              externalId: t.externalId,
+              externalKey: t.externalKey,
+              title: t.title,
+              description: t.description ?? undefined,
+              status: t.status,
+              priority: t.priority,
+            }),
+          );
+        } catch (error) {
+          this.logger.warn(
+            `Failed to fetch Collabute tasks: ${error instanceof Error ? error.message : 'Unknown'}`,
+          );
+        }
+      }
+
+      return enriched;
     }
 
     // Skip team/task fetch if already provided

@@ -34,7 +34,7 @@ const VALID_TASK_STATUSES: NormalizedTaskStatus[] = [
 const providerTypeSchema = z
   .string()
   .transform((s) => s.toUpperCase())
-  .pipe(z.enum(['LINEAR', 'JIRA', 'ASANA', 'MONDAY']))
+  .pipe(z.enum(['LINEAR', 'JIRA', 'ASANA', 'MONDAY', 'COLLABUTE']))
   .default('LINEAR');
 
 const SyncRequestSchema = z.object({

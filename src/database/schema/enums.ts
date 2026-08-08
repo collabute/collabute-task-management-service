@@ -19,6 +19,7 @@ export const taskProviderTypeEnum = pgEnum('TaskProviderType', [
   'JIRA',
   'ASANA',
   'MONDAY',
+  'COLLABUTE',
 ]);
 
 export const normalizedTaskStatusEnum = pgEnum('NormalizedTaskStatus', [

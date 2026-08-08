@@ -14,6 +14,7 @@ import { ContextPublisherService } from '../context-graph/context-publisher.serv
 import { GatewayMemoryClient, InboxClient, type TrustOutcome } from '../common';
 import { LinearUserMatcherService } from '../linear/linear-user-matcher.service';
 import { NotificationGeneratorService } from './notification-generator.service';
+import { TaskDestinationService } from '../task-destination';
 import type {
   ApproveSuggestionInput,
   RejectSuggestionInput,
@@ -32,6 +33,7 @@ export class SuggestionExecutorService {
     private readonly linearUserMatcher: LinearUserMatcherService,
     private readonly notificationGenerator: NotificationGeneratorService,
     private readonly gatewayMemory: GatewayMemoryClient,
+    private readonly taskDestination: TaskDestinationService,
   ) {}
 
   async approve(input: ApproveSuggestionInput): Promise<SuggestionExecutionResult> {
@@ -191,13 +193,14 @@ export class SuggestionExecutorService {
     suggestion: typeof taskSuggestions.$inferSelect,
     input: ApproveSuggestionInput,
   ): Promise<SuggestionExecutionResult> {
-    // Resolve provider - default to LINEAR when suggestion missing providerType/connectionId
-    // (e.g. suggestions from meeting-service before we added those fields)
-    const providerType = suggestion.providerType ?? 'LINEAR';
+    const providerType = await this.taskDestination.resolveExecutionProvider(
+      suggestion.organizationId,
+      suggestion.providerType,
+    );
     const result = await this.externalTasks.getProviderForSuggestion(
       suggestion.organizationId,
       providerType,
-      suggestion.connectionId,
+      providerType === 'COLLABUTE' ? null : suggestion.connectionId,
     );
 
     if (!result) {
@@ -216,10 +219,21 @@ export class SuggestionExecutorService {
           const description =
             input.modifications?.description || suggestion.suggestedDescription || '';
           const assigneeExternalId =
-            input.modifications?.assigneeId ?? suggestion.suggestedAssigneeLinearId ?? undefined;
+            providerType === 'COLLABUTE'
+              ? undefined
+              : (input.modifications?.assigneeId ??
+                suggestion.suggestedAssigneeLinearId ??
+                undefined);
+          const assigneeUserId =
+            providerType === 'COLLABUTE'
+              ? (input.modifications?.assigneeId ?? undefined)
+              : undefined;
 
-          const projectId = suggestion.targetProjectId ?? connection.defaultProjectId;
-          if (!projectId) {
+          const projectId =
+            providerType === 'COLLABUTE'
+              ? undefined
+              : (suggestion.targetProjectId ?? connection.defaultProjectId);
+          if (providerType !== 'COLLABUTE' && !projectId) {
             return {
               success: false,
               error: 'No Linear team configured. Please set a default team in Settings.',
@@ -231,8 +245,9 @@ export class SuggestionExecutorService {
             description,
             priority: input.modifications?.priority ?? suggestion.suggestedPriority ?? undefined,
             assigneeExternalId,
+            assigneeUserId,
             dueDate: input.modifications?.dueDate ?? suggestion.suggestedDueDate ?? undefined,
-            projectId,
+            projectId: projectId ?? undefined,
           });
           const internalTaskId = await this.linkExecutedProviderTask(
             suggestion.organizationId,
