@@ -54,7 +54,7 @@ export class CollabuteTaskProvider implements TaskProvider {
       assigneeUserId: assignee.userId,
       assigneeExternalId: assignee.userId,
       assigneeName: assignee.name,
-      assigneeAvatarUrl: null,
+      assigneeAvatarUrl: assignee.image,
       reporterExternalId: null,
       dueDate: input.dueDate ?? null,
       projectId: undefined,
@@ -92,7 +92,7 @@ export class CollabuteTaskProvider implements TaskProvider {
       assigneeUserId: assignee.userId,
       assigneeExternalId: assignee.userId,
       assigneeName: assignee.name,
-      assigneeAvatarUrl: existing.assigneeAvatarUrl,
+      assigneeAvatarUrl: assignee.image,
       dueDate: updates.dueDate !== undefined ? updates.dueDate : existing.dueDate,
       externalUpdatedAt: now,
       lastSyncedAt: now,
@@ -108,6 +108,7 @@ export class CollabuteTaskProvider implements TaskProvider {
         assigneeUserId: next.assigneeUserId,
         assigneeExternalId: next.assigneeExternalId,
         assigneeName: next.assigneeName,
+        assigneeAvatarUrl: next.assigneeAvatarUrl,
         dueDate: next.dueDate,
         lastSyncedAt: now,
         externalUpdatedAt: now,
@@ -276,23 +277,23 @@ export class CollabuteTaskProvider implements TaskProvider {
 
   private async resolveAssignee(
     userId: string | null | undefined,
-  ): Promise<{ userId: string | null; name: string | null }> {
+  ): Promise<{ userId: string | null; name: string | null; image: string | null }> {
     if (!userId) {
-      return { userId: null, name: null };
+      return { userId: null, name: null, image: null };
     }
 
     const [member] = await this.drizzle.db
-      .select({ id: users.id, name: users.name })
+      .select({ id: users.id, name: users.name, image: users.image })
       .from(users)
       .where(eq(users.id, userId))
       .limit(1);
 
     if (!member) {
       this.logger.warn(`Assignee user ${userId} not found for Collabute task`);
-      return { userId: null, name: null };
+      return { userId: null, name: null, image: null };
     }
 
-    return { userId: member.id, name: member.name ?? null };
+    return { userId: member.id, name: member.name ?? null, image: member.image ?? null };
   }
 
   private toNormalizedTask(row: typeof externalTasks.$inferSelect): NormalizedTask {
