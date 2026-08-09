@@ -119,7 +119,7 @@ describe('TaskAiService integration context helpers', () => {
       integrationType: 'jira',
       integrationName: 'Jira',
       toolName: 'task_preview',
-      message: 'Connect Jira to continue.',
+      message: 'I can help with that, but Jira isn\'t connected yet. Connect it and I\'ll continue.',
     });
   });
 
