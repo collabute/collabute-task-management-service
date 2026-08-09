@@ -1,7 +1,7 @@
 // Normalized task model for multi-provider support
 // All providers map their data to/from this format
 
-export type TaskProviderType = 'LINEAR' | 'JIRA' | 'ASANA' | 'MONDAY';
+export type TaskProviderType = 'LINEAR' | 'JIRA' | 'ASANA' | 'MONDAY' | 'COLLABUTE';
 
 export type NormalizedTaskStatus =
   | 'BACKLOG'
@@ -54,6 +54,7 @@ export interface CreateTaskInput {
   description?: string;
   priority?: NormalizedTaskPriority;
   assigneeExternalId?: string;
+  assigneeUserId?: string;
   dueDate?: Date;
   projectId?: string; // Linear team, Jira project, etc. (required for some providers)
 }

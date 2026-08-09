@@ -22,6 +22,7 @@ describe('SuggestionGeneratorService post-processing', () => {
       {} as never,
       {} as never,
       {} as never,
+      {} as never,
     );
     const postProcessSuggestions = (
       service as unknown as {

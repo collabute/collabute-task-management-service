@@ -417,7 +417,10 @@ export class McpToolBridgeClient {
     const token = await this.mintToken(ctx, provider);
     const availableTools = await this.discoverTools(ctx, token, provider);
     if (!availableTools.has(toolName)) {
-      return this.connectPrompt(provider, `Connect ${provider.integrationName} to continue.`);
+      return this.connectPrompt(
+        provider,
+        `I can help with that, but ${provider.integrationName} isn't connected yet. Connect it and I'll continue.`,
+      );
     }
 
     const response = await fetch(`${this.gatewayUrl}/api/mcp`, {
@@ -581,7 +584,7 @@ export class McpToolBridgeClient {
       toolName,
       message:
         this.safeString(data.message ?? record.message) ??
-        `Connect ${provider.integrationName} to continue.`,
+        `I can help with that, but ${provider.integrationName} isn't connected yet. Connect it and I'll continue.`,
     };
   }
 

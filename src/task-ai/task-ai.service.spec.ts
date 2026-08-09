@@ -98,6 +98,19 @@ describe('TaskAiService integration context helpers', () => {
       events: AsyncIterable<TaskChatStreamEvent>,
       conversationId: string,
     ) => AsyncGenerator<TaskChatStreamEvent>;
+    getActiveTaskProvider: (
+      organizationId: string,
+      preferredTaskProvider?: 'LINEAR' | 'JIRA',
+    ) => Promise<{ provider: string | null; error?: string }>;
+    taskDestination: {
+      resolveExecutionProvider: (organizationId: string) => Promise<string>;
+    };
+    externalTasksService: {
+      getConnection: (
+        organizationId: string,
+        providerType: string,
+      ) => Promise<{ id: string } | null>;
+    };
   };
 
   it('returns a Jira-specific connect prompt when the request surface is Jira', () => {
@@ -106,8 +119,37 @@ describe('TaskAiService integration context helpers', () => {
       integrationType: 'jira',
       integrationName: 'Jira',
       toolName: 'task_preview',
-      message: 'Connect Jira to continue.',
+      message: 'I can help with that, but Jira isn\'t connected yet. Connect it and I\'ll continue.',
     });
+  });
+
+  it('falls back to native Collabute when no external task provider is connected', async () => {
+    service.externalTasksService = {
+      getConnection: jest.fn().mockResolvedValue(null),
+    };
+    service.taskDestination = {
+      resolveExecutionProvider: jest.fn().mockResolvedValue('COLLABUTE'),
+    };
+
+    await expect(service.getActiveTaskProvider('org-1')).resolves.toEqual({
+      provider: 'COLLABUTE',
+    });
+    expect(service.taskDestination.resolveExecutionProvider).toHaveBeenCalledWith('org-1');
+  });
+
+  it('returns null when a preferred external provider is required but missing', async () => {
+    service.externalTasksService = {
+      getConnection: jest.fn().mockResolvedValue(null),
+    };
+    service.taskDestination = {
+      resolveExecutionProvider: jest.fn(),
+    };
+
+    await expect(service.getActiveTaskProvider('org-1', 'LINEAR')).resolves.toEqual({
+      provider: null,
+      error: 'LINEAR is not connected',
+    });
+    expect(service.taskDestination.resolveExecutionProvider).not.toHaveBeenCalled();
   });
 
   it('turns provider mentions into prompt guidance instead of silently ignoring them', () => {

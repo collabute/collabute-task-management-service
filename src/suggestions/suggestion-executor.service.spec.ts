@@ -155,6 +155,9 @@ describe('SuggestionExecutorService', () => {
       linearUserMatcher as never,
       notificationGenerator as never,
       gatewayMemory as never,
+      {
+        resolveExecutionProvider: jest.fn().mockResolvedValue('LINEAR'),
+      } as never,
     );
 
     drizzle.mocks.selectLimit.mockResolvedValue([
@@ -302,6 +305,9 @@ describe('SuggestionExecutorService', () => {
       linearUserMatcher as never,
       notificationGenerator as never,
       gatewayMemory as never,
+      {
+        resolveExecutionProvider: jest.fn().mockResolvedValue('LINEAR'),
+      } as never,
     );
 
     drizzle.mocks.selectLimit.mockResolvedValue([createSuggestion()]);
@@ -379,6 +385,9 @@ describe('SuggestionExecutorService', () => {
       linearUserMatcher as never,
       notificationGenerator as never,
       gatewayMemory as never,
+      {
+        resolveExecutionProvider: jest.fn().mockResolvedValue('LINEAR'),
+      } as never,
     );
 
     drizzle.mocks.selectLimit.mockResolvedValue([createSuggestion({ revisionCount: 0 })]);
@@ -465,6 +474,9 @@ describe('SuggestionExecutorService', () => {
       {} as never,
       {} as never,
       {} as never,
+      {
+        resolveExecutionProvider: jest.fn().mockResolvedValue('LINEAR'),
+      } as never,
     );
 
     const result = await (
