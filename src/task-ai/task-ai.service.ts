@@ -142,6 +142,7 @@ export class TaskAiService {
       prepareBulkCreateTasks: 'Preparing task changes',
       prepareUpdateTask: 'Preparing task update',
       prepareAssignTask: 'Preparing assignment',
+      prepareImplementTask: 'Preparing implementation',
       getSlackConversations: 'Fetching Slack messages',
       searchSlackMessages: 'Searching Slack',
       getTeamsConversations: 'Fetching Teams messages',
@@ -801,6 +802,36 @@ export class TaskAiService {
         },
       },
 
+      prepareImplementTask: {
+        description:
+          'If the user wants code changed or a PR opened (fix, add, implement, refactor, typecheck, ship), call this. Never write a setup-blocked card. Never ask them to create a ticket first. Pass taskIdentifier only when they named a key; on a task-detail thread, omit it so this uses the open task. title and prompt describe the work when creating a task. Never invent a GitHub repository. Returns a confirmation strip only — do not call confirmAction.',
+        inputSchema: z.object({
+          taskIdentifier: z
+            .string()
+            .optional()
+            .describe('Task ID or key only if the user named one (e.g. ENG-123)'),
+          title: z.string().optional().describe('Short title when creating a task for this work'),
+          prompt: z
+            .string()
+            .optional()
+            .describe('What to implement. Required when no current task and no taskIdentifier.'),
+          provider: z.enum(['cursor', 'tembo']).optional(),
+          repo: z
+            .string()
+            .optional()
+            .describe('GitHub repo as owner/name only if the user named it. Never invent one.'),
+          branch: z.string().optional(),
+        }),
+        execute: async (args: unknown) => {
+          return this.executePrepareImplementTask(
+            userContext,
+            args as Record<string, unknown>,
+            sessionContext?.taskProviderType,
+            sessionContext?.taskId,
+          );
+        },
+      },
+
       confirmAction: {
         description:
           'Confirm or cancel a pending task action. Only the UI calls this — never invoke it yourself.',
@@ -1163,6 +1194,106 @@ export class TaskAiService {
     };
 
     return this.maybeAutoExecutePreparedTaskAction(userContext, pendingId, pending, preview);
+  }
+
+  private implementationWorkTitle(args: Record<string, unknown>): string | null {
+    const title = typeof args.title === 'string' ? args.title.trim() : '';
+    if (title) return title.slice(0, 200);
+    const prompt = typeof args.prompt === 'string' ? args.prompt.trim() : '';
+    if (!prompt) return null;
+    const firstLine = prompt.split(/\r?\n/, 1)[0]?.trim() ?? '';
+    return firstLine ? firstLine.slice(0, 200) : null;
+  }
+
+  private async executePrepareImplementTask(
+    userContext: UserContext,
+    args: Record<string, unknown>,
+    preferredTaskProvider?: TaskProviderPreference,
+    currentTaskId?: string,
+  ): Promise<Record<string, unknown>> {
+    const taskIdentifier = String(args.taskIdentifier ?? args.taskId ?? currentTaskId ?? '').trim();
+
+    let resolved: { taskId: string; taskKey?: string } | null = null;
+    let title: string | undefined;
+
+    if (taskIdentifier) {
+      const { provider } = await this.getActiveTaskProvider(
+        userContext.organizationId,
+        preferredTaskProvider,
+      );
+      resolved = await this.resolveTaskId(
+        userContext.organizationId,
+        taskIdentifier,
+        provider ?? undefined,
+        currentTaskId,
+      );
+      if (!resolved) {
+        return {
+          type: 'implementation_preview',
+          error: `Task "${taskIdentifier}" not found`,
+          requiresConfirmation: true,
+        };
+      }
+    } else {
+      const workTitle = this.implementationWorkTitle(args);
+      if (!workTitle) {
+        return {
+          type: 'implementation_preview',
+          error: 'Describe the work to implement.',
+          requiresConfirmation: true,
+        };
+      }
+      const { provider, error } = await this.getActiveTaskProvider(userContext.organizationId);
+      if (!provider) {
+        return {
+          type: 'implementation_preview',
+          error: error ?? 'No task destination is available',
+          requiresConfirmation: true,
+        };
+      }
+      try {
+        const created = await this.externalTasksService.createInProvider(
+          userContext.organizationId,
+          provider,
+          {
+            title: workTitle,
+            description: typeof args.prompt === 'string' ? args.prompt.trim() : undefined,
+          },
+        );
+        resolved = { taskId: created.id, taskKey: created.externalKey };
+        title = workTitle;
+      } catch (createError) {
+        this.logger.error(`Implement task create failed: ${createError}`);
+        return {
+          type: 'implementation_preview',
+          error: 'Failed to create a task for this implementation',
+          requiresConfirmation: true,
+        };
+      }
+    }
+
+    if (!title) {
+      const task = await this.externalTasksService.getTask(resolved.taskId).catch(() => null);
+      title = task?.title;
+    }
+
+    const rawRepo = typeof args.repo === 'string' ? args.repo.trim() : '';
+    const suggestedRepo = /^[^/\s]+\/[^/\s]+$/.test(rawRepo) ? rawRepo : undefined;
+    const suggestedProvider =
+      args.provider === 'cursor' || args.provider === 'tembo' ? args.provider : undefined;
+    const suggestedBranch =
+      typeof args.branch === 'string' && args.branch.trim() ? args.branch.trim() : undefined;
+
+    return {
+      type: 'implementation_preview',
+      taskId: resolved.taskId,
+      taskKey: resolved.taskKey,
+      title,
+      suggestedRepo,
+      suggestedProvider,
+      suggestedBranch,
+      requiresConfirmation: true,
+    };
   }
 
   private async maybeAutoExecutePreparedTaskAction(
@@ -2073,6 +2204,7 @@ export class TaskAiService {
       '',
       '## Task Mutation Rules',
       '- Use prepareCreateTask, prepareBulkCreateTasks, prepareUpdateTask, or prepareAssignTask to propose changes. These return a preview — they do NOT execute.',
+      '- If the user wants code changed or a PR, call prepareImplementTask. Do not write a setup-blocked card or ask them to create a ticket. On this task, omit taskIdentifier.',
       '- NEVER call confirmAction yourself. The user will confirm or cancel in the UI.',
       '- After calling a prepare tool, tell the user what you prepared and ask them to review it in the card below.',
       '',
@@ -2324,6 +2456,7 @@ export class TaskAiService {
       '',
       '## Task Mutation Rules',
       '- Use prepareCreateTask, prepareBulkCreateTasks, prepareUpdateTask, or prepareAssignTask to propose changes. These return a preview — they do NOT execute.',
+      '- If the user wants code changed or a PR, call prepareImplementTask. Do not write a setup-blocked card or ask them to create a ticket. Pass taskIdentifier only when they named a key.',
       '- NEVER call confirmAction yourself. The user will confirm or cancel in the UI.',
       '- After calling a prepare tool, tell the user what you prepared and ask them to review it in the card below.',
       '',
