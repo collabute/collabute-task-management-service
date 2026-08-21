@@ -38,6 +38,7 @@ export interface EmbedResponse {
 export interface AutoAssignMemberContext {
   userId: string;
   name: string;
+  email: string | null;
   assignedTaskCount: number;
   completedSimilarTasks: number;
   meetingParticipation: number;

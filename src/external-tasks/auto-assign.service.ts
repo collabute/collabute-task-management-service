@@ -30,11 +30,38 @@ export interface TeamMemberInput {
 export interface GraphMemberContext {
   userId: string;
   name: string;
+  email: string | null;
   assignedTaskCount: number;
   completedSimilarTasks: number;
   meetingParticipation: number;
   recentDecisionCount: number;
   topicExpertiseScore: number;
+}
+
+function normalizeEmail(email: string | null | undefined): string | null {
+  const normalized = email?.trim().toLowerCase();
+  return normalized && normalized.length > 0 ? normalized : null;
+}
+
+function findGraphContextForMember(
+  member: TeamMemberInput,
+  graphContext: GraphMemberContext[],
+): GraphMemberContext | undefined {
+  const memberEmail = normalizeEmail(member.email);
+  if (memberEmail) {
+    const byEmail = graphContext.find((ctx) => normalizeEmail(ctx.email) === memberEmail);
+    if (byEmail) return byEmail;
+  }
+
+  const displayName = member.displayName.trim().toLowerCase();
+  if (!displayName) return undefined;
+
+  const firstName = displayName.split(/\s+/)[0];
+  return graphContext.find((ctx) => {
+    const graphName = ctx.name.trim().toLowerCase();
+    if (!graphName || graphName === 'unknown') return false;
+    return graphName === displayName || graphName.includes(firstName);
+  });
 }
 
 export interface TaskInput {
@@ -170,11 +197,7 @@ Return a JSON array of assignee suggestions.`;
     graphContext: GraphMemberContext[],
   ): string {
     const memberLines = teamMembers.map((m) => {
-      const ctx = graphContext.find(
-        (g) =>
-          g.name.toLowerCase() === m.displayName.toLowerCase() ||
-          g.name.toLowerCase().includes(m.displayName.split(' ')[0].toLowerCase()),
-      );
+      const ctx = findGraphContextForMember(m, graphContext);
 
       const stats = ctx
         ? `workload=${ctx.assignedTaskCount}, completed_similar=${ctx.completedSimilarTasks}, meetings_30d=${ctx.meetingParticipation}, decisions_30d=${ctx.recentDecisionCount}`
@@ -216,11 +239,7 @@ Suggest 2-3 best assignees for this task.`;
 
     const ranked = teamMembers
       .map((m) => {
-        const ctx = graphContext.find(
-          (g) =>
-            g.name.toLowerCase() === m.displayName.toLowerCase() ||
-            g.name.toLowerCase().includes(m.displayName.split(' ')[0].toLowerCase()),
-        );
+        const ctx = findGraphContextForMember(m, graphContext);
         return { member: m, ctx };
       })
       .filter(({ ctx }) => !!ctx)
