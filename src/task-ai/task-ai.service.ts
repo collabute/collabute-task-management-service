@@ -2,7 +2,7 @@ import { HttpException, Injectable, Logger, NotFoundException } from '@nestjs/co
 import { z } from 'zod';
 import { eq, desc, and, asc } from 'drizzle-orm';
 import { createId } from '@paralleldrive/cuid2';
-import { OpenRouterService, type ToolDefinition } from '../ai';
+import { VercelAiService, type ToolDefinition } from '../ai';
 import { DrizzleService } from '../database';
 import { externalTasks } from '../database/schema/external-tasks';
 import { externalTaskComments } from '../database/schema/external-task-comments';
@@ -93,7 +93,7 @@ export class TaskAiService {
   private readonly logger = new Logger(TaskAiService.name);
 
   constructor(
-    private readonly aiService: OpenRouterService,
+    private readonly aiService: VercelAiService,
     private readonly drizzle: DrizzleService,
     private readonly externalTasksService: ExternalTasksService,
     private readonly taskDestination: TaskDestinationService,

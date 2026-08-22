@@ -10,7 +10,7 @@ import { and, eq } from 'drizzle-orm';
 import { ContextPublisherService } from '../context-graph/context-publisher.service';
 import { DrizzleService } from '../database/drizzle.service';
 import { suggestionAuditLog, taskSuggestions } from '../database/schema';
-import { OpenRouterService } from '../ai';
+import { VercelAiService } from '../ai';
 import { runDbWithTransientRetry } from '../common/utils/db-transient-retry';
 import { LinearUserMatcherService } from '../linear/linear-user-matcher.service';
 import { LinearTeamRosterLoader } from './linear-team-roster.loader';
@@ -29,7 +29,7 @@ export class SuggestionModifierService {
   private readonly logger = new Logger(SuggestionModifierService.name);
 
   constructor(
-    private readonly aiService: OpenRouterService,
+    private readonly aiService: VercelAiService,
     private readonly contextPublisher: ContextPublisherService,
     private readonly drizzle: DrizzleService,
     private readonly linearUserMatcher: LinearUserMatcherService,

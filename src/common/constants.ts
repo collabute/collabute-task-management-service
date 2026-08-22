@@ -1,3 +1,3 @@
-import { OPENROUTER_CHAT_MODEL } from '../ai/openrouter-provider';
+import { AI_GATEWAY_CHAT_MODEL } from '../ai/ai-gateway-provider';
 
-export const DEFAULT_MODEL = OPENROUTER_CHAT_MODEL;
+export const DEFAULT_MODEL = AI_GATEWAY_CHAT_MODEL;
