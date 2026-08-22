@@ -602,7 +602,7 @@ export class SuggestionGeneratorService {
 
     const { output } = await generateText({
       model: this.aiService.getLanguageModel(DEFAULT_MODEL, analytics),
-      system: systemPrompt,
+      instructions: systemPrompt,
       messages: [{ role: 'user', content: userPrompt }],
       output: Output.array({ element: EnhancedAISuggestionSchema }),
       temperature: 0.3,

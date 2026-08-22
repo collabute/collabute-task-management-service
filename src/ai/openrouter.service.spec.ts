@@ -5,7 +5,7 @@ import { VercelAiService, type StreamEvent } from './vercel-ai.service';
 jest.mock('ai', () => ({
   generateText: jest.fn(),
   streamText: jest.fn(),
-  stepCountIs: jest.fn(() => ({ type: 'step-count' })),
+  isStepCount: jest.fn(() => ({ type: 'step-count' })),
   Output: { object: jest.fn() },
 }));
 
@@ -43,7 +43,7 @@ describe('VercelAiService tool completion contract', () => {
   it('returns and persists a final answer after a tool-only completion', async () => {
     mockedStreamText.mockReturnValue({
       consumeStream: jest.fn(),
-      fullStream: streamParts([
+      stream: streamParts([
         {
           type: 'tool-result',
           toolCallId: 'tool-1',
@@ -65,7 +65,7 @@ describe('VercelAiService tool completion contract', () => {
     mockedGenerateText.mockResolvedValue({
       text: 'Start with COL-419 because it carries compliance risk.',
     } as never);
-    const onFinish = jest.fn();
+    const onEnd = jest.fn();
     const service = new VercelAiService({
       get: jest.fn((key: string, fallback?: unknown) => {
         if (key === 'AI_GATEWAY_API_KEY') return 'test-ai-key';
@@ -86,7 +86,7 @@ describe('VercelAiService tool completion contract', () => {
         },
       },
       maxSteps: 3,
-      onFinish,
+      onEnd,
     })) {
       events.push(event);
     }
@@ -95,7 +95,7 @@ describe('VercelAiService tool completion contract', () => {
       type: 'chunk',
       content: 'Start with COL-419 because it carries compliance risk.',
     });
-    expect(onFinish).toHaveBeenCalledWith(
+    expect(onEnd).toHaveBeenCalledWith(
       expect.objectContaining({
         text: 'Start with COL-419 because it carries compliance risk.',
         finishReason: 'tool-completion-recovery',

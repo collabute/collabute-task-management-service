@@ -156,7 +156,7 @@ Output JSON: { "title": "...", "description": "..." }`;
 
       const { output } = await generateText({
         model: this.aiService.getLanguageModel(DEFAULT_MODEL, analytics),
-        system: systemPrompt,
+        instructions: systemPrompt,
         messages: [{ role: 'user', content: prompt }],
         output: Output.object({ schema: NotificationContentSchema }),
         temperature: 0.4,
