@@ -34,7 +34,7 @@
     "db:studio": "drizzle-kit studio"
   },
   "dependencies": {
-    "@ai-sdk/gateway": "4.0.28",
+    "@ai-sdk/gateway": "3.0.179",
     "@ai-sdk/openai": "^3.0.54",
     "@nestjs/common": "^11.1.19",
     "@nestjs/config": "^4.0.4",
