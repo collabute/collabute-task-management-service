@@ -122,7 +122,7 @@ export class AutoAssignService {
 
       const { output } = await generateText({
         model: this.ai.getLanguageModel(DEFAULT_MODEL, analytics),
-        system: systemPrompt,
+        instructions: systemPrompt,
         messages: [{ role: 'user', content: userPrompt }],
         output: Output.array({ element: AssigneeSuggestionSchema }),
         maxOutputTokens: 700,

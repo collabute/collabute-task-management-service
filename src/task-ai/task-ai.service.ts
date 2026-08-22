@@ -2082,7 +2082,7 @@ export class TaskAiService {
       const result = await this.aiService.generateStructuredOutput({
         model: DEFAULT_MODEL,
         schema: InsightOutputSchema,
-        system: [
+        instructions: [
           "You are Collabute's enterprise task copilot. Given a task from a project management tool,",
           'produce a short insight (1-2 sentences) summarising its current state.',
           'Note staleness, blockers, missing info, or obvious next steps.',
@@ -2242,11 +2242,11 @@ export class TaskAiService {
     try {
       const generator = this.aiService.streamChatWithTools({
         model: DEFAULT_MODEL,
-        system: systemPrompt,
+        instructions: systemPrompt,
         messages,
         tools,
         maxSteps: 5,
-        onFinish: async ({ text }) => {
+        onEnd: async ({ text }) => {
           if (text.trim()) {
             try {
               await drizzle.db.insert(taskConversations).values({
@@ -2498,11 +2498,11 @@ export class TaskAiService {
     try {
       const generator = this.aiService.streamChatWithTools({
         model: DEFAULT_MODEL,
-        system: systemPrompt,
+        instructions: systemPrompt,
         messages,
         tools,
         maxSteps: 5,
-        onFinish: async ({ text }) => {
+        onEnd: async ({ text }) => {
           if (text.trim()) {
             try {
               await drizzle.db.insert(taskListConversations).values({

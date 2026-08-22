@@ -34,8 +34,8 @@
     "db:studio": "drizzle-kit studio"
   },
   "dependencies": {
-    "@ai-sdk/gateway": "3.0.179",
-    "@ai-sdk/openai": "^3.0.54",
+    "@ai-sdk/gateway": "4.0.59",
+    "@ai-sdk/openai": "4.0.45",
     "@nestjs/common": "^11.1.19",
     "@nestjs/config": "^4.0.4",
     "@nestjs/core": "^11.1.19",
@@ -44,7 +44,7 @@
     "@nestjs/throttler": "^6.5.0",
     "@paralleldrive/cuid2": "^3.3.0",
     "@posthog/ai": "^7.16.13",
-    "ai": "^6.0.169",
+    "ai": "7.0.73",
     "cookie-parser": "^1.4.7",
     "dotenv": "^17.4.2",
     "drizzle-orm": "^0.45.2",
@@ -118,12 +118,22 @@
     },
     "testRegex": ".*\\.spec\\.ts$",
     "transform": {
-      "^.+\\.(t|j)s$": "ts-jest"
+      "^.+\\.(t|j)s$": [
+        "ts-jest",
+        {
+          "tsconfig": {
+            "allowJs": true
+          }
+        }
+      ]
     },
     "collectCoverageFrom": [
       "**/*.(t|j)s"
     ],
     "coverageDirectory": "../coverage",
-    "testEnvironment": "node"
+    "testEnvironment": "node",
+    "transformIgnorePatterns": [
+      "^(?!.*\\.pnpm[/\\\\](ai|@ai-sdk\\+[a-z-]+|@workflow\\+serde)@).*[/\\\\]node_modules[/\\\\]"
+    ]
   }
 }

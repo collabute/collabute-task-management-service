@@ -37,7 +37,7 @@ export class SuggestionModificationPlanGeneratorService {
 
     return this.aiService.generateStructuredOutput({
       model: DEFAULT_MODEL,
-      system: buildModificationSystemPrompt(),
+      instructions: buildModificationSystemPrompt(),
       messages: [
         {
           role: 'user',

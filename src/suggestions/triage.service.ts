@@ -153,7 +153,7 @@ Return a JSON array of objects with: suggestionId, tier, reason (1 sentence), sc
 
     const { output } = await generateText({
       model: this.aiService.getLanguageModel(DEFAULT_MODEL),
-      system: systemPrompt,
+      instructions: systemPrompt,
       messages: [{ role: 'user', content: userPrompt }],
       output: Output.array({ element: TriageResultSchema }),
       temperature: 0.2,

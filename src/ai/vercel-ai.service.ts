@@ -1,6 +1,6 @@
 import { Injectable, Logger, OnModuleDestroy } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { generateText, streamText, Output, stepCountIs, type ModelMessage } from 'ai';
+import { generateText, streamText, Output, isStepCount, type ModelMessage } from 'ai';
 import { withTracing } from '@posthog/ai';
 import { PostHog } from 'posthog-node';
 import type { ZodSchema } from 'zod';
@@ -18,7 +18,7 @@ import {
 export interface ChatCompletionRequest {
   model: string;
   messages: Array<{ role: 'system' | 'user' | 'assistant'; content: string }>;
-  system?: string;
+  instructions?: string;
   temperature?: number;
   maxOutputTokens?: number;
   analytics?: LlmAnalyticsContext;
@@ -31,10 +31,9 @@ export interface ToolDefinition {
 }
 
 export interface ChatWithToolsRequest extends ChatCompletionRequest {
-  system?: string;
   tools: Record<string, ToolDefinition>;
   maxSteps?: number;
-  onFinish?: (event: {
+  onEnd?: (event: {
     text: string;
     finishReason: string;
     response: { messages: Array<{ role: string; content: unknown }> };
@@ -170,8 +169,10 @@ export class VercelAiService implements OnModuleDestroy {
 
     const { text } = await generateText({
       model,
-      system: request.system,
+      instructions: request.instructions,
       messages: request.messages,
+      // Callers embed their system prompt as the first message rather than passing `instructions`.
+      allowSystemInMessages: true,
       temperature: request.temperature ?? 0.7,
       providerOptions: mergeBedrockGatewayProviderOptions(),
     });
@@ -212,16 +213,17 @@ export class VercelAiService implements OnModuleDestroy {
       const result = streamText({
         model,
         messages: request.messages as ModelMessage[],
-        system: request.system,
+        instructions: request.instructions,
+        allowSystemInMessages: true,
         tools: aiTools,
-        stopWhen: stepCountIs(request.maxSteps ?? 3),
-        onFinish: request.onFinish,
+        stopWhen: isStepCount(request.maxSteps ?? 3),
+        onEnd: request.onEnd,
         providerOptions: mergeBedrockGatewayProviderOptions(),
       });
 
       let textSinceLastToolResult = '';
       const toolCompletionRecords: ToolCompletionRecord[] = [];
-      for await (const part of result.fullStream) {
+      for await (const part of result.stream) {
         switch (part.type) {
           case 'text-delta':
             if (part.text) {
@@ -277,7 +279,7 @@ export class VercelAiService implements OnModuleDestroy {
       if (toolCompletionRecords.length > 0 && !textSinceLastToolResult.trim()) {
         const recoveryText = await this.synthesizeToolCompletion(request, toolCompletionRecords);
         yield { type: 'chunk', content: recoveryText };
-        await request.onFinish?.({
+        await request.onEnd?.({
           text: recoveryText,
           finishReason: 'tool-completion-recovery',
           response: { messages: [{ role: 'assistant', content: recoveryText }] },
@@ -308,7 +310,7 @@ export class VercelAiService implements OnModuleDestroy {
       });
       const { text } = await generateText({
         model,
-        system:
+        instructions:
           'Write the final user-facing answer using only the supplied tool results. ' +
           'Lead with the answer, be specific and actionable, and do not mention tools, traces, ' +
           'step limits, hidden context, or this recovery instruction. If a write action was ' +
@@ -351,8 +353,9 @@ export class VercelAiService implements OnModuleDestroy {
 
     const { output } = await generateText({
       model,
-      system: request.system,
+      instructions: request.instructions,
       messages: request.messages,
+      allowSystemInMessages: true,
       output: Output.object({ schema: request.schema }),
       temperature: request.temperature ?? 0.3,
       providerOptions: mergeBedrockGatewayProviderOptions(),
