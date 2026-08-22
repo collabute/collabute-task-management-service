@@ -1,5 +1,5 @@
 import { Injectable } from '@nestjs/common';
-import { OpenRouterService, type LlmAnalyticsContext } from '../ai';
+import { VercelAiService, type LlmAnalyticsContext } from '../ai';
 import type { taskSuggestions } from '../database/schema';
 import {
   buildModificationSystemPrompt,
@@ -16,7 +16,7 @@ type SuggestionRow = typeof taskSuggestions.$inferSelect;
 
 @Injectable()
 export class SuggestionModificationPlanGeneratorService {
-  constructor(private readonly aiService: OpenRouterService) {}
+  constructor(private readonly aiService: VercelAiService) {}
 
   async generatePlan(
     suggestion: SuggestionRow,

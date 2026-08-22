@@ -1,3 +1,3 @@
 export * from './ai.module';
-export * from './openrouter.service';
+export * from './vercel-ai.service';
 export * from './posthog-analytics.service';

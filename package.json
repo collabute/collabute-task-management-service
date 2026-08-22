@@ -34,6 +34,7 @@
     "db:studio": "drizzle-kit studio"
   },
   "dependencies": {
+    "@ai-sdk/gateway": "4.0.28",
     "@ai-sdk/openai": "^3.0.54",
     "@nestjs/common": "^11.1.19",
     "@nestjs/config": "^4.0.4",
@@ -109,6 +110,9 @@
       "ts"
     ],
     "rootDir": "src",
+    "setupFilesAfterEnv": [
+      "<rootDir>/../test/jest-setup.ts"
+    ],
     "moduleNameMapper": {
       "^@paralleldrive/cuid2$": "<rootDir>/../test/mocks/cuid2.ts"
     },

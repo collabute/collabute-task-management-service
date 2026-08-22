@@ -1,6 +1,6 @@
 import { ConfigService } from '@nestjs/config';
 import { generateText, streamText } from 'ai';
-import { OpenRouterService, type StreamEvent } from './openrouter.service';
+import { VercelAiService, type StreamEvent } from './vercel-ai.service';
 
 jest.mock('ai', () => ({
   generateText: jest.fn(),
@@ -9,11 +9,15 @@ jest.mock('ai', () => ({
   Output: { object: jest.fn() },
 }));
 
-jest.mock('./openrouter-provider', () => ({
-  OPENROUTER_CHAT_MODEL: 'openai/gpt-5.6-terra',
-  createOpenRouterProvider: jest.fn(() => ({
-    chat: jest.fn(() => ({ modelId: 'openai/gpt-5.6-terra' })),
+jest.mock('@ai-sdk/gateway', () => ({
+  createGateway: jest.fn(() => ({
+    languageModel: jest.fn(() => ({ modelId: 'openai/gpt-5.6-luna' })),
   })),
+}));
+
+jest.mock('./ai-gateway-provider', () => ({
+  AI_GATEWAY_CHAT_MODEL: 'openai/gpt-5.6-luna',
+  mergeBedrockGatewayProviderOptions: jest.fn(() => ({ gateway: { only: ['bedrock'] } })),
 }));
 
 jest.mock('@posthog/ai', () => ({
@@ -31,7 +35,7 @@ async function* streamParts(parts: unknown[]): AsyncGenerator<unknown> {
   for (const part of parts) yield part;
 }
 
-describe('OpenRouterService tool completion contract', () => {
+describe('VercelAiService tool completion contract', () => {
   beforeEach(() => {
     jest.clearAllMocks();
   });
@@ -62,9 +66,9 @@ describe('OpenRouterService tool completion contract', () => {
       text: 'Start with COL-419 because it carries compliance risk.',
     } as never);
     const onFinish = jest.fn();
-    const service = new OpenRouterService({
+    const service = new VercelAiService({
       get: jest.fn((key: string, fallback?: unknown) => {
-        if (key === 'OPENROUTER_API_KEY') return 'test-ai-key';
+        if (key === 'AI_GATEWAY_API_KEY') return 'test-ai-key';
         if (key === 'POSTHOG_PROJECT_API_KEY') return '';
         return fallback;
       }),
@@ -72,7 +76,7 @@ describe('OpenRouterService tool completion contract', () => {
 
     const events: StreamEvent[] = [];
     for await (const event of service.streamChatWithTools({
-      model: 'openai/gpt-5.6-terra',
+      model: 'openai/gpt-5.6-luna',
       messages: [{ role: 'user', content: 'Prioritize the ownerless backlog.' }],
       tools: {
         searchTasks: {

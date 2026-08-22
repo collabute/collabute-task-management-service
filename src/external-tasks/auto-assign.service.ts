@@ -1,7 +1,8 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { generateText, Output, NoObjectGeneratedError } from 'ai';
 import { z } from 'zod';
-import { OpenRouterService, type LlmAnalyticsContext } from '../ai/openrouter.service';
+import { VercelAiService, type LlmAnalyticsContext } from '../ai/vercel-ai.service';
+import { mergeBedrockGatewayProviderOptions } from '../ai/ai-gateway-provider';
 import { PosthogAnalyticsService } from '../ai/posthog-analytics.service';
 import { DEFAULT_MODEL } from '../common/constants';
 const AUTO_ASSIGN_AI_TIMEOUT_MS = 12_000;
@@ -30,11 +31,38 @@ export interface TeamMemberInput {
 export interface GraphMemberContext {
   userId: string;
   name: string;
+  email: string | null;
   assignedTaskCount: number;
   completedSimilarTasks: number;
   meetingParticipation: number;
   recentDecisionCount: number;
   topicExpertiseScore: number;
+}
+
+function normalizeEmail(email: string | null | undefined): string | null {
+  const normalized = email?.trim().toLowerCase();
+  return normalized && normalized.length > 0 ? normalized : null;
+}
+
+function findGraphContextForMember(
+  member: TeamMemberInput,
+  graphContext: GraphMemberContext[],
+): GraphMemberContext | undefined {
+  const memberEmail = normalizeEmail(member.email);
+  if (memberEmail) {
+    const byEmail = graphContext.find((ctx) => normalizeEmail(ctx.email) === memberEmail);
+    if (byEmail) return byEmail;
+  }
+
+  const displayName = member.displayName.trim().toLowerCase();
+  if (!displayName) return undefined;
+
+  const firstName = displayName.split(/\s+/)[0];
+  return graphContext.find((ctx) => {
+    const graphName = ctx.name.trim().toLowerCase();
+    if (!graphName || graphName === 'unknown') return false;
+    return graphName === displayName || graphName.includes(firstName);
+  });
 }
 
 export interface TaskInput {
@@ -50,7 +78,7 @@ export class AutoAssignService {
   private readonly logger = new Logger(AutoAssignService.name);
 
   constructor(
-    private readonly ai: OpenRouterService,
+    private readonly ai: VercelAiService,
     private readonly analytics: PosthogAnalyticsService,
   ) {}
 
@@ -60,8 +88,8 @@ export class AutoAssignService {
     graphContext: GraphMemberContext[],
     organizationId: string,
   ): Promise<AssigneeSuggestion[]> {
-    if (!this.ai.getProvider()) {
-      this.logger.warn('OpenRouter not available — skipping auto-assign');
+    if (!this.ai.getGateway()) {
+      this.logger.warn('AI Gateway not available — skipping auto-assign');
       return [];
     }
 
@@ -101,6 +129,7 @@ export class AutoAssignService {
         maxRetries: 0,
         temperature: 0.3,
         timeout: AUTO_ASSIGN_AI_TIMEOUT_MS,
+        providerOptions: mergeBedrockGatewayProviderOptions(),
       });
 
       if (!output) {
@@ -170,11 +199,7 @@ Return a JSON array of assignee suggestions.`;
     graphContext: GraphMemberContext[],
   ): string {
     const memberLines = teamMembers.map((m) => {
-      const ctx = graphContext.find(
-        (g) =>
-          g.name.toLowerCase() === m.displayName.toLowerCase() ||
-          g.name.toLowerCase().includes(m.displayName.split(' ')[0].toLowerCase()),
-      );
+      const ctx = findGraphContextForMember(m, graphContext);
 
       const stats = ctx
         ? `workload=${ctx.assignedTaskCount}, completed_similar=${ctx.completedSimilarTasks}, meetings_30d=${ctx.meetingParticipation}, decisions_30d=${ctx.recentDecisionCount}`
@@ -216,11 +241,7 @@ Suggest 2-3 best assignees for this task.`;
 
     const ranked = teamMembers
       .map((m) => {
-        const ctx = graphContext.find(
-          (g) =>
-            g.name.toLowerCase() === m.displayName.toLowerCase() ||
-            g.name.toLowerCase().includes(m.displayName.split(' ')[0].toLowerCase()),
-        );
+        const ctx = findGraphContextForMember(m, graphContext);
         return { member: m, ctx };
       })
       .filter(({ ctx }) => !!ctx)

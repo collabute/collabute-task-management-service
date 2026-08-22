@@ -4,10 +4,11 @@ import { generateText, streamText, Output, stepCountIs, type ModelMessage } from
 import { withTracing } from '@posthog/ai';
 import { PostHog } from 'posthog-node';
 import type { ZodSchema } from 'zod';
+import { createGateway } from '@ai-sdk/gateway';
 import {
-  createOpenRouterProvider,
-  OPENROUTER_CHAT_MODEL,
-} from './openrouter-provider';
+  AI_GATEWAY_CHAT_MODEL,
+  mergeBedrockGatewayProviderOptions,
+} from './ai-gateway-provider';
 import {
   buildDeterministicToolCompletion,
   serializeToolCompletionContext,
@@ -57,22 +58,22 @@ export interface LlmAnalyticsContext {
 }
 
 @Injectable()
-export class OpenRouterService implements OnModuleDestroy {
-  private readonly logger = new Logger(OpenRouterService.name);
+export class VercelAiService implements OnModuleDestroy {
+  private readonly logger = new Logger(VercelAiService.name);
   private readonly apiKey: string;
-  private readonly provider: ReturnType<typeof createOpenRouterProvider> | null;
+  private readonly gateway: ReturnType<typeof createGateway> | null;
   private readonly posthogClient: PostHog | null;
 
   constructor(private readonly configService: ConfigService) {
-    this.apiKey = this.configService.get<string>('OPENROUTER_API_KEY', '');
+    this.apiKey = this.configService.get<string>('AI_GATEWAY_API_KEY', '');
     const posthogApiKey = this.configService.get<string>('POSTHOG_PROJECT_API_KEY', '');
     const posthogHost = this.configService.get<string>('POSTHOG_HOST', 'https://us.i.posthog.com');
 
     if (!this.apiKey) {
-      this.logger.warn('OPENROUTER_API_KEY not configured - AI features disabled');
-      this.provider = null;
+      this.logger.warn('AI_GATEWAY_API_KEY not configured - AI features disabled');
+      this.gateway = null;
     } else {
-      this.provider = createOpenRouterProvider(this.apiKey);
+      this.gateway = createGateway({ apiKey: this.apiKey });
     }
 
     if (!posthogApiKey) {
@@ -101,24 +102,27 @@ export class OpenRouterService implements OnModuleDestroy {
   getLanguageModel(
     modelId: string,
     analytics?: LlmAnalyticsContext,
-  ): ReturnType<ReturnType<typeof createOpenRouterProvider>['chat']> {
-    if (!this.provider) {
-      throw new Error('OpenRouter not configured');
+  ): Parameters<typeof generateText>[0]['model'] {
+    if (!this.gateway) {
+      throw new Error('AI Gateway not configured');
     }
-    if (modelId !== OPENROUTER_CHAT_MODEL) {
+    if (modelId !== AI_GATEWAY_CHAT_MODEL) {
       this.logger.warn(
-        `Ignoring non-compliant model "${modelId}"; using ${OPENROUTER_CHAT_MODEL}`,
+        `Ignoring non-compliant model "${modelId}"; using ${AI_GATEWAY_CHAT_MODEL} via Bedrock`,
       );
     }
-    return this.withPosthogTracing(this.provider.chat(OPENROUTER_CHAT_MODEL), analytics);
+    return this.withPosthogTracing(
+      this.gateway.languageModel(AI_GATEWAY_CHAT_MODEL),
+      analytics,
+    ) as unknown as Parameters<typeof generateText>[0]['model'];
   }
 
   isAvailable(): boolean {
-    return this.provider !== null;
+    return this.gateway !== null;
   }
 
-  getProvider(): ReturnType<typeof createOpenRouterProvider> | null {
-    return this.provider;
+  getGateway(): ReturnType<typeof createGateway> | null {
+    return this.gateway;
   }
 
   async onModuleDestroy(): Promise<void> {
@@ -153,14 +157,14 @@ export class OpenRouterService implements OnModuleDestroy {
 
   /**
    * Generate complete text response using AI SDK generateText
-   * The requested model is centrally pinned to openai/gpt-5.6-terra.
+   * The requested model is centrally pinned to openai/gpt-5.6-luna.
    */
   async generateChatText(request: ChatCompletionRequest): Promise<string> {
-    if (!this.provider) {
-      throw new Error('OpenRouter not configured');
+    if (!this.gateway) {
+      throw new Error('AI Gateway not configured');
     }
 
-    this.logger.debug(`Generating chat response: model=${OPENROUTER_CHAT_MODEL}`);
+    this.logger.debug(`Generating chat response: model=${AI_GATEWAY_CHAT_MODEL}`);
 
     const model = this.getLanguageModel(request.model, request.analytics);
 
@@ -169,6 +173,7 @@ export class OpenRouterService implements OnModuleDestroy {
       system: request.system,
       messages: request.messages,
       temperature: request.temperature ?? 0.7,
+      providerOptions: mergeBedrockGatewayProviderOptions(),
     });
 
     return text;
@@ -179,13 +184,13 @@ export class OpenRouterService implements OnModuleDestroy {
    * Yields StreamEvent objects matching the desktop's ChatStreamEvent shape.
    */
   async *streamChatWithTools(request: ChatWithToolsRequest): AsyncGenerator<StreamEvent> {
-    if (!this.provider) {
-      yield { type: 'error', error: 'OpenRouter not configured' };
+    if (!this.gateway) {
+      yield { type: 'error', error: 'AI Gateway not configured' };
       return;
     }
 
     this.logger.debug(
-      `Streaming chat with tools: model=${OPENROUTER_CHAT_MODEL}, tools=${Object.keys(request.tools).join(', ')}`,
+      `Streaming chat with tools: model=${AI_GATEWAY_CHAT_MODEL}, tools=${Object.keys(request.tools).join(', ')}`,
     );
 
     const model = this.getLanguageModel(request.model, request.analytics);
@@ -211,6 +216,7 @@ export class OpenRouterService implements OnModuleDestroy {
         tools: aiTools,
         stopWhen: stepCountIs(request.maxSteps ?? 3),
         onFinish: request.onFinish,
+        providerOptions: mergeBedrockGatewayProviderOptions(),
       });
 
       let textSinceLastToolResult = '';
@@ -315,6 +321,7 @@ export class OpenRouterService implements OnModuleDestroy {
               `Retrieved results:\n${serializeToolCompletionContext(records)}`,
           },
         ],
+        providerOptions: mergeBedrockGatewayProviderOptions(),
       });
       if (text.trim()) return text.trim();
       this.logger.warn('Tool completion synthesis returned empty text; using deterministic answer');
@@ -334,11 +341,11 @@ export class OpenRouterService implements OnModuleDestroy {
   async generateStructuredOutput<T>(
     request: ChatCompletionRequest & { schema: ZodSchema<T> },
   ): Promise<T> {
-    if (!this.provider) {
-      throw new Error('OpenRouter not configured');
+    if (!this.gateway) {
+      throw new Error('AI Gateway not configured');
     }
 
-    this.logger.debug(`Generating structured output: model=${OPENROUTER_CHAT_MODEL}`);
+    this.logger.debug(`Generating structured output: model=${AI_GATEWAY_CHAT_MODEL}`);
 
     const model = this.getLanguageModel(request.model, request.analytics);
 
@@ -348,6 +355,7 @@ export class OpenRouterService implements OnModuleDestroy {
       messages: request.messages,
       output: Output.object({ schema: request.schema }),
       temperature: request.temperature ?? 0.3,
+      providerOptions: mergeBedrockGatewayProviderOptions(),
     });
 
     if (output === undefined) {

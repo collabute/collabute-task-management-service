@@ -1,9 +1,9 @@
 import { Module } from '@nestjs/common';
-import { OpenRouterService } from './openrouter.service';
+import { VercelAiService } from './vercel-ai.service';
 import { PosthogAnalyticsService } from './posthog-analytics.service';
 
 @Module({
-  providers: [OpenRouterService, PosthogAnalyticsService],
-  exports: [OpenRouterService, PosthogAnalyticsService],
+  providers: [VercelAiService, PosthogAnalyticsService],
+  exports: [VercelAiService, PosthogAnalyticsService],
 })
 export class AiModule {}

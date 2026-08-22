@@ -617,3 +617,96 @@ describe('TaskAiService task-detail mutations', () => {
     ).rejects.toThrow('task lookup database unavailable');
   });
 });
+
+describe('TaskAiService.prepareImplementTask', () => {
+  type ImplementHarness = {
+    logger: { error: jest.Mock };
+    getActiveTaskProvider: jest.Mock;
+    resolveTaskId: (typeof TaskAiService.prototype)['resolveTaskId'];
+    externalTasksService: {
+      getTask: jest.Mock;
+      createInProvider: jest.Mock;
+    };
+    executePrepareImplementTask: (
+      context: typeof userContext,
+      args: Record<string, unknown>,
+      preferredTaskProvider?: 'LINEAR' | 'JIRA',
+      currentTaskId?: string,
+    ) => Promise<Record<string, unknown>>;
+  };
+
+  function createImplementHarness() {
+    const currentTask = {
+      id: 'task-current',
+      externalKey: 'COL-547',
+      title: 'Open task',
+    };
+    const harness = Object.create(TaskAiService.prototype) as unknown as ImplementHarness;
+    harness.logger = { error: jest.fn() };
+    harness.getActiveTaskProvider = jest.fn().mockResolvedValue({ provider: 'COLLABUTE' });
+    harness.resolveTaskId = TaskAiService.prototype['resolveTaskId'];
+    harness.externalTasksService = {
+      getTask: jest.fn(async (taskId: string) =>
+        taskId === currentTask.id ? currentTask : null,
+      ),
+      createInProvider: jest.fn().mockResolvedValue({
+        id: 'task-created',
+        externalKey: 'COL-12',
+      }),
+    };
+    return { harness, currentTask };
+  }
+
+  it('returns a preview for the open task when no extra key is given', async () => {
+    const { harness, currentTask } = createImplementHarness();
+    harness.resolveTaskId = jest
+      .fn()
+      .mockResolvedValue({ taskId: currentTask.id, taskKey: currentTask.externalKey });
+
+    await expect(
+      harness.executePrepareImplementTask(userContext, {}, undefined, currentTask.id),
+    ).resolves.toEqual(
+      expect.objectContaining({
+        type: 'implementation_preview',
+        taskId: currentTask.id,
+        taskKey: currentTask.externalKey,
+        title: currentTask.title,
+        requiresConfirmation: true,
+      }),
+    );
+    expect(harness.externalTasksService.createInProvider).not.toHaveBeenCalled();
+  });
+
+  it('creates a task when the list chat has no identifier', async () => {
+    const { harness } = createImplementHarness();
+
+    await expect(
+      harness.executePrepareImplementTask(userContext, {
+        title: 'Add typecheck',
+        prompt: 'Add a typecheck command',
+      }),
+    ).resolves.toEqual(
+      expect.objectContaining({
+        type: 'implementation_preview',
+        taskId: 'task-created',
+        taskKey: 'COL-12',
+        title: 'Add typecheck',
+      }),
+    );
+    expect(harness.externalTasksService.createInProvider).toHaveBeenCalledWith(
+      userContext.organizationId,
+      'COLLABUTE',
+      expect.objectContaining({ title: 'Add typecheck' }),
+    );
+  });
+
+  it('errors when title and prompt are empty', async () => {
+    const { harness } = createImplementHarness();
+
+    await expect(harness.executePrepareImplementTask(userContext, {})).resolves.toEqual({
+      type: 'implementation_preview',
+      error: 'Describe the work to implement.',
+      requiresConfirmation: true,
+    });
+  });
+});
