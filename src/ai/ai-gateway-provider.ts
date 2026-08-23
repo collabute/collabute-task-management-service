@@ -11,7 +11,8 @@ export function mergeBedrockGatewayProviderOptions(
     ...(providerOptions ?? {}),
     gateway: {
       ...((providerOptions?.gateway as Record<string, unknown> | undefined) ?? {}),
-      only: ['bedrock'],
+      order: ['bedrock', 'openai'],
+      only: ['bedrock', 'openai'],
     },
   } as AiProviderOptions;
 }

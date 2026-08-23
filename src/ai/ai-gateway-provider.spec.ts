@@ -1,9 +1,18 @@
-import { AI_GATEWAY_CHAT_MODEL } from './ai-gateway-provider';
+import { AI_GATEWAY_CHAT_MODEL, mergeBedrockGatewayProviderOptions } from './ai-gateway-provider';
 import { VercelAiService } from './vercel-ai.service';
 
 describe('AI Gateway provider', () => {
   it('uses Luna as the pinned chat model', () => {
     expect(AI_GATEWAY_CHAT_MODEL).toBe('openai/gpt-5.6-luna');
+  });
+
+  it('prefers Bedrock and fails over to OpenAI', () => {
+    expect(mergeBedrockGatewayProviderOptions()).toEqual({
+      gateway: {
+        order: ['bedrock', 'openai'],
+        only: ['bedrock', 'openai'],
+      },
+    });
   });
 
   it('enforces Luna via Bedrock when a caller requests a stale model', () => {
