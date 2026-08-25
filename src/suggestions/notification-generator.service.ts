@@ -2,7 +2,6 @@ import { Injectable, Logger } from '@nestjs/common';
 import { generateText, Output } from 'ai';
 import { z } from 'zod';
 import { VercelAiService, PosthogAnalyticsService, type LlmAnalyticsContext } from '../ai';
-import { mergeBedrockGatewayProviderOptions } from '../ai/ai-gateway-provider';
 import type { SuggestionWithDetails } from './suggestion.types';
 import { DEFAULT_MODEL } from '../common/constants';
 
@@ -160,7 +159,6 @@ Output JSON: { "title": "...", "description": "..." }`;
         messages: [{ role: 'user', content: prompt }],
         output: Output.object({ schema: NotificationContentSchema }),
         temperature: 0.4,
-        providerOptions: mergeBedrockGatewayProviderOptions(),
       });
 
       if (!output) {

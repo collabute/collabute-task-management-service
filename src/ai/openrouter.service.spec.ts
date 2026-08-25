@@ -9,16 +9,9 @@ jest.mock('ai', () => ({
   Output: { object: jest.fn() },
 }));
 
-jest.mock('@ai-sdk/gateway', () => ({
-  createGateway: jest.fn(() => ({
-    languageModel: jest.fn(() => ({ modelId: 'openai/gpt-5.6-luna' })),
-  })),
-}));
-
-jest.mock('./ai-gateway-provider', () => ({
-  AI_GATEWAY_CHAT_MODEL: 'openai/gpt-5.6-luna',
-  mergeBedrockGatewayProviderOptions: jest.fn(() => ({
-    gateway: { order: ['bedrock', 'openai'], only: ['bedrock', 'openai'] },
+jest.mock('@ai-sdk/openai', () => ({
+  createOpenAI: jest.fn(() => ({
+    chat: jest.fn(() => ({ modelId: 'openai/gpt-5.6-luna' })),
   })),
 }));
 
@@ -70,7 +63,7 @@ describe('VercelAiService tool completion contract', () => {
     const onEnd = jest.fn();
     const service = new VercelAiService({
       get: jest.fn((key: string, fallback?: unknown) => {
-        if (key === 'AI_GATEWAY_API_KEY') return 'test-ai-key';
+        if (key === 'OPENROUTER_API_KEY') return 'test-ai-key';
         if (key === 'POSTHOG_PROJECT_API_KEY') return '';
         return fallback;
       }),
