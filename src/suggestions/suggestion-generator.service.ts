@@ -3,7 +3,6 @@ import { eq, and } from 'drizzle-orm';
 import { generateText, Output } from 'ai';
 import { z } from 'zod';
 import { VercelAiService, PosthogAnalyticsService, type LlmAnalyticsContext } from '../ai';
-import { mergeBedrockGatewayProviderOptions } from '../ai/ai-gateway-provider';
 import {
   TASK_ANALYTICS_EVENTS,
   trackTaskEvent,
@@ -584,7 +583,7 @@ export class SuggestionGeneratorService {
     memoryAddendum?: string,
   ): Promise<EnhancedAISuggestion[]> {
     if (!this.aiService.getGateway()) {
-      throw new Error('AI Gateway not available');
+      throw new Error('OpenRouter not available');
     }
 
     const systemPrompt = this.buildSystemPrompt();
@@ -606,7 +605,6 @@ export class SuggestionGeneratorService {
       messages: [{ role: 'user', content: userPrompt }],
       output: Output.array({ element: EnhancedAISuggestionSchema }),
       temperature: 0.3,
-      providerOptions: mergeBedrockGatewayProviderOptions(),
     });
 
     if (!output) {

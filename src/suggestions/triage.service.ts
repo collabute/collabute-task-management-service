@@ -4,7 +4,6 @@ import { eq, inArray } from 'drizzle-orm';
 import { generateText, Output } from 'ai';
 import { z } from 'zod';
 import { VercelAiService } from '../ai';
-import { mergeBedrockGatewayProviderOptions } from '../ai/ai-gateway-provider';
 import { DrizzleService } from '../database/drizzle.service';
 import { taskSuggestions } from '../database/schema';
 import { LinearApiService } from '../linear/linear-api.service';
@@ -157,7 +156,6 @@ Return a JSON array of objects with: suggestionId, tier, reason (1 sentence), sc
       messages: [{ role: 'user', content: userPrompt }],
       output: Output.array({ element: TriageResultSchema }),
       temperature: 0.2,
-      providerOptions: mergeBedrockGatewayProviderOptions(),
     });
 
     if (!output) {
