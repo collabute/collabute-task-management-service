@@ -11,7 +11,7 @@ jest.mock('ai', () => ({
 
 jest.mock('@ai-sdk/openai', () => ({
   createOpenAI: jest.fn(() => ({
-    chat: jest.fn(() => ({ modelId: 'openai/gpt-5.6-luna' })),
+    chat: jest.fn(() => ({ modelId: 'openai/gpt-6-luna' })),
   })),
 }));
 
@@ -71,7 +71,7 @@ describe('VercelAiService tool completion contract', () => {
 
     const events: StreamEvent[] = [];
     for await (const event of service.streamChatWithTools({
-      model: 'openai/gpt-5.6-luna',
+      model: 'openai/gpt-6-luna',
       messages: [{ role: 'user', content: 'Prioritize the ownerless backlog.' }],
       tools: {
         searchTasks: {
