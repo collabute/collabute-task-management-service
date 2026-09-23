@@ -150,7 +150,7 @@ export class VercelAiService implements OnModuleDestroy {
 
   /**
    * Generate complete text response using AI SDK generateText
-   * The requested model is centrally pinned to openai/gpt-5.6-luna.
+   * The requested model is centrally pinned to openai/gpt-6-luna.
    */
   async generateChatText(request: ChatCompletionRequest): Promise<string> {
     if (!this.provider) {
