@@ -43,6 +43,7 @@ describe('OpenRouter provider', () => {
       model: 'openai/gpt-6-luna',
       service_tier: 'priority',
       provider: { allow_fallbacks: true },
+      models: [OPENROUTER_CHAT_MODEL, 'openai/gpt-5.6-luna'],
     });
   });
 });
