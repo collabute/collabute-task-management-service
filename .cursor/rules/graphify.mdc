@@ -1,0 +1,13 @@
+---
+description: graphify knowledge graph context
+alwaysApply: true
+---
+
+Codebase questions go to the Graphify Cloud MCP server (`https://api.graphify.com/mcp`) before Read, Grep, or Glob. Desktop, gateway, and task are indexed there. One query covers the repo you are in and the others.
+
+Use the graph tools for architecture, callers, dependencies, and change reach. Cite the file and line the graph returns. Then open only the specific lines you are about to change.
+
+Use the local CLI (`graphify query`, `graphify path`, `graphify explain` against `graphify-out/graph.json`) only when the Cloud index cannot see the change: uncommitted local edits, or the MCP server is unavailable.
+
+This applies to subagents that explore code. Include it in their prompts.
+After modifying code, the Cloud index updates from the connected repos. Run `graphify update .` only if you are relying on the local graph for uncommitted work.
