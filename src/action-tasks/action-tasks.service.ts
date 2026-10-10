@@ -4,7 +4,11 @@ import { DrizzleService } from '../database/drizzle.service';
 import { externalTasks, type ExternalTask } from '../database/schema';
 import { ExternalTasksService } from '../external-tasks/external-tasks.service';
 import { TaskDestinationService } from '../task-destination';
+import { AssigneeResolverService } from '../suggestions/assignee-resolver.service';
+import { LinearTeamRosterLoader } from '../suggestions/linear-team-roster.loader';
 import type { TaskProviderType } from '../providers/types';
+
+const CONFIDENT_MATCHES = new Set(['exact_name', 'partial_name', 'email']);
 
 export interface CreateActionTaskInput {
   actionId: string;
@@ -13,6 +17,8 @@ export interface CreateActionTaskInput {
   description?: string;
   providerType?: TaskProviderType;
   assigneeExternalId?: string;
+  /** "Sara", "Sara Chen": matched to the provider's people when no id is given. */
+  assigneeName?: string;
   dueDate?: Date;
   sourceSegmentId?: string;
   sourceStartTime?: number;
@@ -42,6 +48,8 @@ export class ActionTasksService {
     private readonly drizzle: DrizzleService,
     private readonly externalTasks: ExternalTasksService,
     private readonly taskDestination: TaskDestinationService,
+    private readonly assigneeResolver: AssigneeResolverService,
+    private readonly rosterLoader: LinearTeamRosterLoader,
   ) {}
 
   async create(
@@ -78,10 +86,15 @@ export class ActionTasksService {
       };
     }
 
+    const assigneeExternalId = isCollabute
+      ? undefined
+      : (input.assigneeExternalId ??
+        (await this.matchAssignee(organizationId, providerType, input)));
+
     const created = await provider.createTask({
       title: input.title,
       description: input.description,
-      assigneeExternalId: isCollabute ? undefined : input.assigneeExternalId,
+      assigneeExternalId,
       dueDate: input.dueDate,
       projectId,
     });
@@ -122,6 +135,33 @@ export class ActionTasksService {
         externalTaskKey: created.externalKey,
         externalTaskUrl: created.externalUrl,
       };
+    }
+  }
+
+  /**
+   * Matches a spoken name to a Linear teammate. Only confident matches (exact
+   * name or email, or a first name only one teammate has) are used; otherwise
+   * the ticket is filed unassigned rather than given to the wrong person.
+   */
+  private async matchAssignee(
+    organizationId: string,
+    providerType: TaskProviderType,
+    input: CreateActionTaskInput,
+  ): Promise<string | undefined> {
+    const name = input.assigneeName?.trim();
+    if (!name || providerType !== 'LINEAR') return undefined;
+
+    try {
+      const roster = await this.rosterLoader.loadDefaultTeamRoster(organizationId);
+      const match = this.assigneeResolver.resolveAssignee(name, { linearTeamMembers: roster });
+      if (!match || !CONFIDENT_MATCHES.has(match.matchReason)) return undefined;
+      return match.linearUserId;
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      this.logger.warn(
+        `Could not match assignee "${name}" for action ${input.actionId}: ${message}`,
+      );
+      return undefined;
     }
   }
 

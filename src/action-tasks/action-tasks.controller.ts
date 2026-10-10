@@ -10,6 +10,7 @@ const CreateActionTaskSchema = z.object({
   description: z.string().max(20_000).optional(),
   providerType: z.enum(['LINEAR', 'JIRA', 'ASANA', 'MONDAY']).optional(),
   assigneeExternalId: z.string().min(1).optional(),
+  assigneeName: z.string().trim().min(1).max(200).optional(),
   // A date ("2026-10-17") or a full timestamp.
   dueDate: z
     .string()

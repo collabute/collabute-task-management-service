@@ -1,3 +1,4 @@
+import { AssigneeResolverService } from '../suggestions/assignee-resolver.service';
 import { ActionTasksService, type CreateActionTaskInput } from './action-tasks.service';
 
 const input: CreateActionTaskInput = {
@@ -35,12 +36,20 @@ function setup(options: { existing?: Record<string, unknown>; defaultProjectId?:
     cacheProviderTask: jest.fn().mockResolvedValue({ id: 'ext_1', ...created }),
   };
   const taskDestination = { resolveExecutionProvider: jest.fn().mockResolvedValue('LINEAR') };
+  const roster = [
+    { linearUserId: 'lin_sara', displayName: 'Sara Chen' },
+    { linearUserId: 'lin_maya_r', displayName: 'Maya Ross' },
+    { linearUserId: 'lin_maya_p', displayName: 'Maya Patel' },
+  ];
+  const rosterLoader = { loadDefaultTeamRoster: jest.fn().mockResolvedValue(roster) };
   const service = new ActionTasksService(
     drizzle as never,
     externalTasks as never,
     taskDestination as never,
+    new AssigneeResolverService(),
+    rosterLoader as never,
   );
-  return { service, provider, connection, externalTasks, limit };
+  return { service, provider, connection, externalTasks, limit, rosterLoader };
 }
 
 describe('ActionTasksService', () => {
@@ -117,6 +126,54 @@ describe('ActionTasksService', () => {
       externalTaskId: 'lin_abc',
       externalTaskKey: 'COL-184',
       externalTaskUrl: 'https://linear.app/acme/issue/COL-184',
+    });
+  });
+
+  describe('assignee by name', () => {
+    const named = { ...input, assigneeExternalId: undefined };
+
+    it('assigns the teammate a spoken first name points to', async () => {
+      const { service, provider } = setup({});
+      await service.create('org_1', { ...named, assigneeName: 'Sara' });
+      expect(provider.createTask).toHaveBeenCalledWith(
+        expect.objectContaining({ assigneeExternalId: 'lin_sara' }),
+      );
+    });
+
+    it('files unassigned rather than guess between two people', async () => {
+      const { service, provider } = setup({});
+      await service.create('org_1', { ...named, assigneeName: 'Maya' });
+      expect(provider.createTask).toHaveBeenCalledWith(
+        expect.objectContaining({ assigneeExternalId: undefined }),
+      );
+    });
+
+    it('never uses a fuzzy match', async () => {
+      const { service, provider } = setup({});
+      await service.create('org_1', { ...named, assigneeName: 'Sarah Chan' });
+      expect(provider.createTask).toHaveBeenCalledWith(
+        expect.objectContaining({ assigneeExternalId: undefined }),
+      );
+    });
+
+    it('prefers an id the action already carries', async () => {
+      const { service, provider, rosterLoader } = setup({});
+      await service.create('org_1', { ...input, assigneeName: 'Maya' });
+      expect(provider.createTask).toHaveBeenCalledWith(
+        expect.objectContaining({ assigneeExternalId: 'lin_user_sara' }),
+      );
+      expect(rosterLoader.loadDefaultTeamRoster).not.toHaveBeenCalled();
+    });
+
+    it('still files the ticket when the roster cannot load', async () => {
+      const { service, provider, rosterLoader } = setup({});
+      rosterLoader.loadDefaultTeamRoster.mockRejectedValue(new Error('Linear is not connected'));
+      await expect(
+        service.create('org_1', { ...named, assigneeName: 'Sara' }),
+      ).resolves.toMatchObject({
+        success: true,
+      });
+      expect(provider.createTask).toHaveBeenCalled();
     });
   });
 });

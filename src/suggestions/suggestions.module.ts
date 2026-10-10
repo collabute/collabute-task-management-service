@@ -44,6 +44,7 @@ import { GatewayMemoryClient, InboxClient } from '../common';
     SuggestionModifierService,
     NotificationGeneratorService,
     AssigneeResolverService,
+    LinearTeamRosterLoader,
     PreferenceLearnerService,
     TriageService,
   ],
