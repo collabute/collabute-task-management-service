@@ -1,5 +1,5 @@
 import { type InferSelectModel } from 'drizzle-orm';
-import { index, integer, jsonb, pgTable, text, timestamp, unique } from 'drizzle-orm/pg-core';
+import { index, integer, jsonb, pgTable, real, text, timestamp, unique } from 'drizzle-orm/pg-core';
 import {
   taskProviderTypeEnum,
   normalizedTaskStatusEnum,
@@ -50,6 +50,15 @@ export const externalTasks = pgTable(
 
     internalTaskId: text('internal_task_id'),
 
+    // Where the ticket came from, for the meeting trail. Set when Collabute
+    // files the ticket from a meeting follow-up or smart action.
+    sourceMeetingId: text('source_meeting_id'),
+    sourceSuggestionId: text('source_suggestion_id'),
+    sourceActionId: text('source_action_id'),
+    sourceSegmentId: text('source_segment_id'),
+    // Seconds from the start of the meeting.
+    sourceStartTime: real('source_start_time'),
+
     externalCreatedAt: timestamp('external_created_at', { withTimezone: true }),
     externalUpdatedAt: timestamp('external_updated_at', { withTimezone: true }),
 
@@ -72,6 +81,10 @@ export const externalTasks = pgTable(
     assigneeIdx: index('external_tasks_assignee_idx').on(table.assigneeUserId),
     internalTaskIdx: index('external_tasks_internal_task_idx').on(table.internalTaskId),
     externalKeyIdx: index('external_tasks_external_key_idx').on(table.externalKey),
+    orgSourceMeetingIdx: index('external_tasks_org_source_meeting_idx').on(
+      table.organizationId,
+      table.sourceMeetingId,
+    ),
     // Composite index for the primary filtered query pattern
     orgStatusUpdatedIdx: index('external_tasks_org_status_updated_idx').on(
       table.organizationId,

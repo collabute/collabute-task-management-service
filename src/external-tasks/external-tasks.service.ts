@@ -813,8 +813,10 @@ export class ExternalTasksService {
     organizationId: string,
     connection: TaskProviderConnection,
     task: NormalizedTask,
+    source?: TaskSourceLink,
   ): Promise<ExternalTask> {
     const lastSyncedAt = new Date();
+    const sourceColumns = source ? toSourceColumns(source) : null;
     const [cached] = await this.drizzle.db
       .insert(externalTasks)
       .values({
@@ -841,6 +843,7 @@ export class ExternalTasksService {
         externalCreatedAt: task.externalCreatedAt,
         externalUpdatedAt: task.externalUpdatedAt,
         organizationId,
+        ...sourceColumns,
       })
       .onConflictDoUpdate({
         target: [externalTasks.connectionId, externalTasks.externalId],
@@ -865,6 +868,9 @@ export class ExternalTasksService {
           externalCreatedAt: task.externalCreatedAt,
           externalUpdatedAt: task.externalUpdatedAt,
           syncVersion: sql`${externalTasks.syncVersion} + 1`,
+          // A provider sync may have cached the ticket first; fill in where it
+          // came from, but never overwrite an earlier link.
+          ...(sourceColumns ? fillSourceColumns(sourceColumns) : {}),
         },
       })
       .returning();
@@ -1837,4 +1843,33 @@ export class ExternalTasksService {
       };
     });
   }
+}
+
+/** Where a ticket Collabute filed came from (a meeting follow-up or smart action). */
+export interface TaskSourceLink {
+  meetingId?: string | null;
+  suggestionId?: string | null;
+  actionId?: string | null;
+  segmentId?: string | null;
+  startTime?: number | null;
+}
+
+function toSourceColumns(source: TaskSourceLink) {
+  return {
+    sourceMeetingId: source.meetingId ?? null,
+    sourceSuggestionId: source.suggestionId ?? null,
+    sourceActionId: source.actionId ?? null,
+    sourceSegmentId: source.segmentId ?? null,
+    sourceStartTime: source.startTime ?? null,
+  };
+}
+
+function fillSourceColumns(columns: ReturnType<typeof toSourceColumns>) {
+  return {
+    sourceMeetingId: sql`coalesce(${externalTasks.sourceMeetingId}, ${columns.sourceMeetingId})`,
+    sourceSuggestionId: sql`coalesce(${externalTasks.sourceSuggestionId}, ${columns.sourceSuggestionId})`,
+    sourceActionId: sql`coalesce(${externalTasks.sourceActionId}, ${columns.sourceActionId})`,
+    sourceSegmentId: sql`coalesce(${externalTasks.sourceSegmentId}, ${columns.sourceSegmentId})`,
+    sourceStartTime: sql`coalesce(${externalTasks.sourceStartTime}, ${columns.sourceStartTime}::real)`,
+  };
 }

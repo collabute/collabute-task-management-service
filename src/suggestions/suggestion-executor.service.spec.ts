@@ -179,6 +179,7 @@ describe('SuggestionExecutorService', () => {
       internalTaskId: 'task_internal_123',
       externalTaskId: 'issue_123',
       externalTaskKey: 'ENG-123',
+      externalTaskUrl: 'https://linear.app/issue/ENG-123',
     });
     expect(provider.createTask).toHaveBeenCalledWith({
       title: 'Ship release by April 20',
@@ -192,6 +193,19 @@ describe('SuggestionExecutorService', () => {
       'org_123',
       expect.objectContaining({ id: 'conn_123', providerType: 'LINEAR' }),
       expect.objectContaining({ externalId: 'issue_123', externalKey: 'ENG-123' }),
+      // Links the ticket to the meeting moment it came from (meeting trail).
+      expect.objectContaining({ meetingId: 'meeting_123', suggestionId: 'sug_123' }),
+    );
+    expect(drizzle.mocks.updateSet).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        status: 'EXECUTED',
+        executedAt: expect.any(Date),
+        executionResult: expect.objectContaining({
+          success: true,
+          internalTaskId: 'task_internal_123',
+          externalTaskUrl: 'https://linear.app/issue/ENG-123',
+        }),
+      }),
     );
     expect(inboxClient.createAndEmitNotification).toHaveBeenCalledWith({
       userId: 'user_123',
@@ -326,6 +340,7 @@ describe('SuggestionExecutorService', () => {
       internalTaskId: 'task_internal_456',
       externalTaskId: 'issue_456',
       externalTaskKey: 'ENG-456',
+      externalTaskUrl: 'https://linear.app/issue/ENG-456',
     });
     expect(provider.createTask).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -496,6 +511,7 @@ describe('SuggestionExecutorService', () => {
       success: true,
       externalTaskId: 'issue_789',
       externalTaskKey: 'ENG-789',
+      externalTaskUrl: 'https://linear.app/issue/ENG-789',
     });
     expect(provider.createTask).toHaveBeenCalledTimes(1);
     expect(externalTasks.syncFromProvider).toHaveBeenCalledWith('org_123', 'LINEAR', {

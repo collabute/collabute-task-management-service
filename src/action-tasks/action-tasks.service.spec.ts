@@ -1,0 +1,104 @@
+import { ActionTasksService, type CreateActionTaskInput } from './action-tasks.service';
+
+const input: CreateActionTaskInput = {
+  actionId: 'act_1',
+  meetingId: 'meeting_1',
+  title: 'Fix the post-login redirect',
+  description: 'Sara, can you own the redirect fix?',
+  providerType: 'LINEAR',
+  assigneeExternalId: 'lin_user_sara',
+  sourceSegmentId: 'seg_10',
+  sourceStartTime: 1722,
+};
+
+const created = {
+  externalId: 'lin_abc',
+  externalKey: 'COL-184',
+  externalUrl: 'https://linear.app/acme/issue/COL-184',
+};
+
+function setup(options: { existing?: Record<string, unknown>; defaultProjectId?: string | null }) {
+  const limit = jest.fn().mockResolvedValue(options.existing ? [options.existing] : []);
+  const drizzle = {
+    db: {
+      select: jest.fn(() => ({ from: jest.fn(() => ({ where: jest.fn(() => ({ limit })) })) })),
+    },
+  };
+  const provider = { createTask: jest.fn().mockResolvedValue(created) };
+  const connection = {
+    id: 'conn_1',
+    providerType: 'LINEAR',
+    defaultProjectId: 'defaultProjectId' in options ? options.defaultProjectId : 'team_eng',
+  };
+  const externalTasks = {
+    getProviderForSuggestion: jest.fn().mockResolvedValue({ provider, connection }),
+    cacheProviderTask: jest.fn().mockResolvedValue({ id: 'ext_1', ...created }),
+  };
+  const taskDestination = { resolveExecutionProvider: jest.fn().mockResolvedValue('LINEAR') };
+  const service = new ActionTasksService(
+    drizzle as never,
+    externalTasks as never,
+    taskDestination as never,
+  );
+  return { service, provider, connection, externalTasks };
+}
+
+describe('ActionTasksService', () => {
+  it('files the ticket and records the meeting moment on it', async () => {
+    const { service, provider, connection, externalTasks } = setup({});
+
+    await expect(service.create('org_1', input)).resolves.toEqual({
+      success: true,
+      internalTaskId: 'ext_1',
+      externalTaskId: 'lin_abc',
+      externalTaskKey: 'COL-184',
+      externalTaskUrl: 'https://linear.app/acme/issue/COL-184',
+    });
+    expect(provider.createTask).toHaveBeenCalledWith({
+      title: 'Fix the post-login redirect',
+      description: 'Sara, can you own the redirect fix?',
+      assigneeExternalId: 'lin_user_sara',
+      dueDate: undefined,
+      projectId: 'team_eng',
+    });
+    expect(externalTasks.cacheProviderTask).toHaveBeenCalledWith('org_1', connection, created, {
+      meetingId: 'meeting_1',
+      actionId: 'act_1',
+      segmentId: 'seg_10',
+      startTime: 1722,
+    });
+  });
+
+  it('returns the ticket already filed for the action instead of a duplicate', async () => {
+    const { service, provider } = setup({ existing: { id: 'ext_1', ...created } });
+
+    await expect(service.create('org_1', input)).resolves.toMatchObject({
+      success: true,
+      internalTaskId: 'ext_1',
+      externalTaskKey: 'COL-184',
+    });
+    expect(provider.createTask).not.toHaveBeenCalled();
+  });
+
+  it('explains a missing default team instead of calling the provider', async () => {
+    const { service, provider } = setup({ defaultProjectId: null });
+
+    await expect(service.create('org_1', input)).resolves.toEqual({
+      success: false,
+      error: 'No default team is set for LINEAR. Choose one in Settings.',
+    });
+    expect(provider.createTask).not.toHaveBeenCalled();
+  });
+
+  it('still reports a filed ticket when caching it fails', async () => {
+    const { service, externalTasks } = setup({});
+    externalTasks.cacheProviderTask.mockRejectedValue(new Error('connection reset'));
+
+    await expect(service.create('org_1', input)).resolves.toEqual({
+      success: true,
+      externalTaskId: 'lin_abc',
+      externalTaskKey: 'COL-184',
+      externalTaskUrl: 'https://linear.app/acme/issue/COL-184',
+    });
+  });
+});
