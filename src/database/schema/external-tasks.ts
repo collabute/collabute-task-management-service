@@ -1,5 +1,15 @@
-import { type InferSelectModel } from 'drizzle-orm';
-import { index, integer, jsonb, pgTable, real, text, timestamp, unique } from 'drizzle-orm/pg-core';
+import { sql, type InferSelectModel } from 'drizzle-orm';
+import {
+  index,
+  integer,
+  jsonb,
+  pgTable,
+  real,
+  text,
+  timestamp,
+  unique,
+  uniqueIndex,
+} from 'drizzle-orm/pg-core';
 import {
   taskProviderTypeEnum,
   normalizedTaskStatusEnum,
@@ -85,6 +95,10 @@ export const externalTasks = pgTable(
       table.organizationId,
       table.sourceMeetingId,
     ),
+    // One ticket per meeting smart action (gateway migration 0123).
+    orgSourceActionUnique: uniqueIndex('external_tasks_org_source_action_unique')
+      .on(table.organizationId, table.sourceActionId)
+      .where(sql`${table.sourceActionId} is not null`),
     // Composite index for the primary filtered query pattern
     orgStatusUpdatedIdx: index('external_tasks_org_status_updated_idx').on(
       table.organizationId,

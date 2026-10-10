@@ -40,7 +40,7 @@ function setup(options: { existing?: Record<string, unknown>; defaultProjectId?:
     externalTasks as never,
     taskDestination as never,
   );
-  return { service, provider, connection, externalTasks };
+  return { service, provider, connection, externalTasks, limit };
 }
 
 describe('ActionTasksService', () => {
@@ -88,6 +88,24 @@ describe('ActionTasksService', () => {
       error: 'No default team is set for LINEAR. Choose one in Settings.',
     });
     expect(provider.createTask).not.toHaveBeenCalled();
+  });
+
+  it('returns the winning ticket when a concurrent dispatch filed one first', async () => {
+    const { service, externalTasks, limit } = setup({});
+    externalTasks.cacheProviderTask.mockRejectedValue(
+      new Error('duplicate key value violates unique constraint'),
+    );
+    limit
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([
+        { id: 'ext_first', externalId: 'lin_first', externalKey: 'COL-183', externalUrl: 'u' },
+      ]);
+
+    await expect(service.create('org_1', input)).resolves.toMatchObject({
+      success: true,
+      internalTaskId: 'ext_first',
+      externalTaskKey: 'COL-183',
+    });
   });
 
   it('still reports a filed ticket when caching it fails', async () => {

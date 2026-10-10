@@ -101,9 +101,20 @@ export class ActionTasksService {
       );
       return toResult(cached);
     } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+
+      // Another dispatch of the same action won the race (the unique index
+      // on source_action_id). Return its ticket; ours is a stray duplicate.
+      const winner = await this.findByAction(organizationId, input.actionId).catch(() => undefined);
+      if (winner) {
+        this.logger.warn(
+          `Action ${input.actionId} already has ${winner.externalKey}; ${created.externalKey} is a duplicate to close`,
+        );
+        return toResult(winner);
+      }
+
       // The ticket exists in the provider; report it rather than inviting a
       // retry that would file a duplicate. The next sync caches it.
-      const message = error instanceof Error ? error.message : String(error);
       this.logger.error(`Ticket ${created.externalKey} created but not cached: ${message}`);
       return {
         success: true,
