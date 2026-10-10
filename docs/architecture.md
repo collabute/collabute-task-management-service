@@ -309,7 +309,7 @@ REDIS_URL=redis://...
 
 # Vercel AI Gateway
 AI_GATEWAY_API_KEY=your-vercel-ai-gateway-key
-# Text generation is pinned to openai/gpt-6-luna
+# Text generation is pinned to anthropic/claude-haiku-5.5
 
 # Linear
 LINEAR_CLIENT_ID=xxx

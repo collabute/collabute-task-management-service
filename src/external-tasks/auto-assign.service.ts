@@ -4,7 +4,7 @@ import { z } from 'zod';
 import { VercelAiService, type LlmAnalyticsContext } from '../ai/vercel-ai.service';
 import { PosthogAnalyticsService } from '../ai/posthog-analytics.service';
 import { DEFAULT_MODEL } from '../common/constants';
-const AUTO_ASSIGN_AI_TIMEOUT_MS = 12_000;
+const AUTO_ASSIGN_AI_TIMEOUT_MS = 45_000;
 
 const AssigneeSuggestionSchema = z.object({
   memberExternalId: z.string().describe('The exact external ID of the team member from the list'),
@@ -124,7 +124,7 @@ export class AutoAssignService {
         instructions: systemPrompt,
         messages: [{ role: 'user', content: userPrompt }],
         output: Output.array({ element: AssigneeSuggestionSchema }),
-        maxOutputTokens: 700,
+        maxOutputTokens: 16_000,
         maxRetries: 0,
         temperature: 0.3,
         timeout: AUTO_ASSIGN_AI_TIMEOUT_MS,
