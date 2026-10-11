@@ -8,7 +8,10 @@ import {
   type SuggestionStatus,
   type TaskProviderConnection,
 } from '../database/schema';
-import { ExternalTasksService } from '../external-tasks/external-tasks.service';
+import {
+  ExternalTasksService,
+  type TaskSourceLink,
+} from '../external-tasks/external-tasks.service';
 import type { NormalizedTask } from '../providers/types';
 import { ContextPublisherService } from '../context-graph/context-publisher.service';
 import { GatewayMemoryClient, InboxClient, type TrustOutcome } from '../common';
@@ -80,9 +83,15 @@ export class SuggestionExecutorService {
 
     // Update final status
     const finalStatus: SuggestionStatus = result.success ? 'EXECUTED' : 'FAILED';
-    await this.updateStatus(input.suggestionId, 'APPROVED', finalStatus, input.userId, 'executed', {
-      result,
-    });
+    await this.updateStatus(
+      input.suggestionId,
+      'APPROVED',
+      finalStatus,
+      input.userId,
+      'executed',
+      { result },
+      { executedAt: new Date(), executionResult: result },
+    );
 
     if (result.success) {
       await this.recordTrustOutcome(
@@ -253,6 +262,12 @@ export class SuggestionExecutorService {
             suggestion.organizationId,
             connection,
             created,
+            {
+              meetingId: suggestion.sourceMeetingId,
+              suggestionId: suggestion.id,
+              segmentId: suggestion.sourceSegmentId,
+              startTime: suggestion.sourceStartTime,
+            },
           );
 
           this.logger.log(`Created task ${created.externalKey} from suggestion ${suggestion.id}`);
@@ -262,6 +277,7 @@ export class SuggestionExecutorService {
             ...(internalTaskId ? { internalTaskId } : {}),
             externalTaskId: created.externalId,
             externalTaskKey: created.externalKey,
+            externalTaskUrl: created.externalUrl,
           };
         }
 
@@ -341,9 +357,15 @@ export class SuggestionExecutorService {
     organizationId: string,
     connection: TaskProviderConnection,
     task: NormalizedTask,
+    source?: TaskSourceLink,
   ): Promise<string | undefined> {
     try {
-      const cached = await this.externalTasks.cacheProviderTask(organizationId, connection, task);
+      const cached = await this.externalTasks.cacheProviderTask(
+        organizationId,
+        connection,
+        task,
+        source,
+      );
       return cached.id;
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
@@ -385,6 +407,7 @@ export class SuggestionExecutorService {
     userId: string,
     action: string,
     metadata?: Record<string, unknown>,
+    execution?: { executedAt: Date; executionResult: SuggestionExecutionResult },
   ) {
     await this.drizzle.db
       .update(taskSuggestions)
@@ -392,6 +415,7 @@ export class SuggestionExecutorService {
         status: newStatus,
         reviewedAt: new Date(),
         reviewedByUserId: userId,
+        ...execution,
       })
       .where(eq(taskSuggestions.id, suggestionId));
 

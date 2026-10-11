@@ -125,6 +125,7 @@ export interface SuggestionExecutionResult {
   /** Provider-owned task identifier (for example, a Linear issue UUID). */
   externalTaskId?: string;
   externalTaskKey?: string;
+  externalTaskUrl?: string;
   error?: string;
 }
 

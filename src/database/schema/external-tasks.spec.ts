@@ -7,3 +7,17 @@ describe('externalTasks schema — due-date reminder dedupe columns', () => {
     );
   });
 });
+
+describe('externalTasks schema — meeting trail source columns', () => {
+  it('declares where a ticket came from', () => {
+    expect(Object.keys(externalTasks)).toEqual(
+      expect.arrayContaining([
+        'sourceMeetingId',
+        'sourceSuggestionId',
+        'sourceActionId',
+        'sourceSegmentId',
+        'sourceStartTime',
+      ]),
+    );
+  });
+});

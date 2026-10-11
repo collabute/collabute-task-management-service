@@ -127,8 +127,11 @@ export const taskSuggestions = pgTable(
     executedAt: timestamp('executed_at', { withTimezone: true }),
     executionResult: jsonb('execution_result').$type<{
       success: boolean;
+      /** external_tasks.id */
+      internalTaskId?: string;
       externalTaskId?: string;
       externalTaskKey?: string;
+      externalTaskUrl?: string;
       error?: string;
     }>(),
 

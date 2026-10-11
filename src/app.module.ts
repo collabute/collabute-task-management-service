@@ -9,6 +9,7 @@ import { LinearModule } from './linear';
 import { JiraModule } from './jira/jira.module';
 import { ProvidersModule } from './providers';
 import { ExternalTasksModule } from './external-tasks';
+import { ActionTasksModule } from './action-tasks/action-tasks.module';
 import { WebhooksModule } from './webhooks';
 import { AiModule } from './ai';
 import { SuggestionsModule } from './suggestions';
@@ -29,6 +30,7 @@ import { AppController } from './app.controller';
     JiraModule,
     ProvidersModule,
     ExternalTasksModule,
+    ActionTasksModule,
     WebhooksModule,
     AiModule,
     SuggestionsModule,
