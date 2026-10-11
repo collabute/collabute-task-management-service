@@ -928,6 +928,7 @@ export class TaskAiService {
       type: 'task_preview',
       action: 'create',
       pendingId,
+      providerType: pending.providerType,
       task: {
         title: payload.title,
         description: payload.description,
@@ -1020,6 +1021,7 @@ export class TaskAiService {
       type: 'bulk_task_preview',
       action: 'create',
       pendingId,
+      providerType: pending.providerType,
       tasks: tasks.map((t) => ({
         title: t.title,
         description: t.description,
@@ -1108,6 +1110,8 @@ export class TaskAiService {
       type: 'task_preview',
       action: 'update',
       pendingId,
+      // Edits land on whichever provider owns the task, not the org's default destination.
+      providerType: task.providerType ?? pending.providerType,
       taskIdentifier: resolved.taskKey ?? resolved.taskId,
       currentValues,
       proposedChanges,
@@ -1184,6 +1188,7 @@ export class TaskAiService {
       type: 'task_preview',
       action: 'assign',
       pendingId,
+      providerType: task?.providerType ?? pending.providerType,
       taskIdentifier: resolved.taskKey ?? resolved.taskId,
       currentAssignee: currentAssigneeName,
       proposedAssignee: {
@@ -1342,7 +1347,11 @@ export class TaskAiService {
       autonomyDecision: decision,
     });
 
-    return this.withAutonomyMetadata(result, decision, false);
+    return this.withAutonomyMetadata(
+      { ...result, providerType: preview.providerType ?? pending.providerType },
+      decision,
+      false,
+    );
   }
 
   // ══════════════════════════════════════════════════════════════
