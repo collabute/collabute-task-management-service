@@ -37,3 +37,6 @@ drizzle/meta/
 # Local git worktrees and scratch state
 .worktrees/
 .superpowers/
+
+# Graphify knowledge graph (rebuilt by git hooks)
+graphify-out/
