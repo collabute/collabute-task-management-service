@@ -152,6 +152,22 @@ export class GatewayMemoryClient {
     this.internalKey = this.config.get<string>('INTERNAL_SERVICE_KEY') ?? '';
   }
 
+  /** The user's folder instructions for a task: guidance they set on its folders. */
+  async getFolderInstructions(request: {
+    userId: string;
+    taskId: string;
+  }): Promise<Array<{ name: string; instructions: string }>> {
+    try {
+      const response = await this.post<{
+        folders?: Array<{ name: string; instructions: string }>;
+      }>('/internal/context/folder-instructions', request);
+      return response.folders ?? [];
+    } catch (error) {
+      this.logger.warn('Folder instructions lookup failed', error);
+      return [];
+    }
+  }
+
   /** Fetch memory context for an AI intent */
   async getMemory(request: MemoryInjectionRequest): Promise<MemoryInjectionResponse> {
     try {

@@ -83,3 +83,15 @@ export type PendingTaskAction =
 
 export const PENDING_ACTION_TTL_SECONDS = 300; // 5 minutes
 export const PENDING_ACTION_KEY_PREFIX = 'pending:task-action:';
+
+/** Cloud coding agents that can implement a task. Order matches the gateway. */
+export const CODING_AGENT_PROVIDERS = ['cursor', 'tembo', 'devin'] as const;
+export type CodingAgentProvider = (typeof CODING_AGENT_PROVIDERS)[number];
+
+export function parseCodingAgentProvider(value: unknown): CodingAgentProvider | undefined {
+  if (typeof value !== 'string') return undefined;
+  const normalized = value.trim().toLowerCase();
+  return (CODING_AGENT_PROVIDERS as readonly string[]).includes(normalized)
+    ? (normalized as CodingAgentProvider)
+    : undefined;
+}
