@@ -700,6 +700,36 @@ describe('TaskAiService.prepareImplementTask', () => {
     );
   });
 
+  it.each(['cursor', 'tembo', 'devin'] as const)(
+    'keeps the %s provider the user asked for',
+    async (provider) => {
+      const { harness, currentTask } = createImplementHarness();
+      harness.resolveTaskId = jest
+        .fn()
+        .mockResolvedValue({ taskId: currentTask.id, taskKey: currentTask.externalKey });
+
+      await expect(
+        harness.executePrepareImplementTask(userContext, { provider }, undefined, currentTask.id),
+      ).resolves.toEqual(expect.objectContaining({ suggestedProvider: provider }));
+    },
+  );
+
+  it('drops an unknown provider instead of guessing one', async () => {
+    const { harness, currentTask } = createImplementHarness();
+    harness.resolveTaskId = jest
+      .fn()
+      .mockResolvedValue({ taskId: currentTask.id, taskKey: currentTask.externalKey });
+
+    const result = await harness.executePrepareImplementTask(
+      userContext,
+      { provider: 'copilot' },
+      undefined,
+      currentTask.id,
+    );
+    expect(result).toEqual(expect.objectContaining({ taskId: currentTask.id }));
+    expect(result.suggestedProvider).toBeUndefined();
+  });
+
   it('errors when title and prompt are empty', async () => {
     const { harness } = createImplementHarness();
 

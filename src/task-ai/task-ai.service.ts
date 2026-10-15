@@ -33,7 +33,12 @@ import type {
   PendingCreateTask,
   PendingBulkCreateTasks,
 } from './pending-action.types';
-import { PENDING_ACTION_TTL_SECONDS, PENDING_ACTION_KEY_PREFIX } from './pending-action.types';
+import {
+  CODING_AGENT_PROVIDERS,
+  PENDING_ACTION_TTL_SECONDS,
+  PENDING_ACTION_KEY_PREFIX,
+  parseCodingAgentProvider,
+} from './pending-action.types';
 import type {
   NormalizedTaskPriority,
   NormalizedTaskStatus,
@@ -815,7 +820,10 @@ export class TaskAiService {
             .string()
             .optional()
             .describe('What to implement. Required when no current task and no taskIdentifier.'),
-          provider: z.enum(['cursor', 'tembo']).optional(),
+          provider: z
+            .enum(CODING_AGENT_PROVIDERS)
+            .optional()
+            .describe('Coding agent only if the user named one (Cursor, Tembo, or Devin).'),
           repo: z
             .string()
             .optional()
@@ -1284,8 +1292,7 @@ export class TaskAiService {
 
     const rawRepo = typeof args.repo === 'string' ? args.repo.trim() : '';
     const suggestedRepo = /^[^/\s]+\/[^/\s]+$/.test(rawRepo) ? rawRepo : undefined;
-    const suggestedProvider =
-      args.provider === 'cursor' || args.provider === 'tembo' ? args.provider : undefined;
+    const suggestedProvider = parseCodingAgentProvider(args.provider);
     const suggestedBranch =
       typeof args.branch === 'string' && args.branch.trim() ? args.branch.trim() : undefined;
 
