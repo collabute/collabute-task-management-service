@@ -452,12 +452,14 @@ Each integration follows the same pattern:
 
 ## Deployment
 
-### Railway
+### AWS
 
-```bash
-# Uses railway.json configuration
-railway up
-```
+The service runs on AWS as the `task-management` process, built from this repo's Dockerfile (infrastructure lives in the `collabute-infra` CDK app):
+
+- **PROD**: ECS Fargate behind an ALB at `https://tasks-api.collabute.ai`
+- **DEV**: the shared EC2 host (docker compose + Caddy) at `https://tasks-api-dev.collabute.ai`
+
+Health check: `GET /health`. Environment variables live in SSM Parameter Store at `/collabute/<prod|dev>/task-management/<KEY>`; change a value there, then redeploy the service.
 
 ### Docker
 
