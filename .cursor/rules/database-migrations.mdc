@@ -1,5 +1,5 @@
 ---
-description: Task service never runs DB migrations — gateway owns schema and Railway preDeploy applies SQL
+description: Task service never runs DB migrations — gateway owns schema and applies SQL when its container starts
 alwaysApply: true
 ---
 
@@ -8,7 +8,7 @@ alwaysApply: true
 **This service does NOT run migrations.**
 
 - Schema source of truth: `collabute-gateway/src/database/schema/`
-- Production applies SQL automatically: Railway gateway `preDeployCommand` → `bun run migrate:deploy`
+- Migrations apply automatically when the gateway container starts (`scripts/start.sh` → `scripts/migrate.ts`) on every gateway deploy, PROD and DEV
 - This repo keeps schema **copies** for Drizzle types only.
 
 **Agents must not:**
