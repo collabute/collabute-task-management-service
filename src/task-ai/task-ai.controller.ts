@@ -25,7 +25,7 @@ export class TaskAiController {
   @Get(':taskId/ai/messages')
   async getMessages(@CurrentUser() user: RequestUser, @Param('taskId') taskId: string) {
     this.logger.log(`Task messages request: task=${taskId}, user=${user.id}`);
-    const messages = await this.taskAiService.getMessages(taskId, user.id);
+    const messages = await this.taskAiService.getMessages(taskId, user.id, user.organizationId);
     return { messages };
   }
 
@@ -218,7 +218,10 @@ export class TaskAiController {
         permissions: user.permissions,
       };
 
-      const generator = this.taskAiService.streamChat(parsed, userContext);
+      // The client hanging up (Stop) also stops a file that is being made.
+      const aborter = new AbortController();
+      res.on('close', () => aborter.abort());
+      const generator = this.taskAiService.streamChat(parsed, userContext, aborter.signal);
 
       for await (const event of generator) {
         const data = JSON.stringify(event);
