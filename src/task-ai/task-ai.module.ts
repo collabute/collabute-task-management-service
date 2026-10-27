@@ -8,11 +8,18 @@ import { RedisModule } from '../redis';
 import { GatewayMemoryClient } from '../common/clients/gateway-memory.client';
 import { McpToolBridgeClient } from '../common/clients/mcp-tool-bridge.client';
 import { WebSearchClient } from '../common/clients/web-search.client';
+import { ChatArtifactsClient } from '../common/clients/chat-artifacts.client';
 
 @Module({
   imports: [CommonModule, AiModule, ExternalTasksModule, RedisModule],
   controllers: [TaskAiController],
-  providers: [TaskAiService, GatewayMemoryClient, McpToolBridgeClient, WebSearchClient],
+  providers: [
+    TaskAiService,
+    GatewayMemoryClient,
+    McpToolBridgeClient,
+    WebSearchClient,
+    ChatArtifactsClient,
+  ],
   exports: [TaskAiService],
 })
 export class TaskAiModule {}

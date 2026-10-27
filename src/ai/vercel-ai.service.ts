@@ -20,10 +20,15 @@ export interface ChatCompletionRequest {
   analytics?: LlmAnalyticsContext;
 }
 
+export interface ToolExecuteOptions {
+  toolCallId: string;
+  abortSignal?: AbortSignal;
+}
+
 export interface ToolDefinition {
   description: string;
   inputSchema: import('zod').ZodType;
-  execute: (args: unknown) => Promise<unknown>;
+  execute: (args: unknown, options?: ToolExecuteOptions) => Promise<unknown>;
 }
 
 export interface ChatWithToolsRequest extends ChatCompletionRequest {
@@ -195,9 +200,9 @@ export class VercelAiService implements OnModuleDestroy {
       aiTools[name] = {
         description: def.description,
         inputSchema: def.inputSchema,
-        execute: async (args: unknown) => {
+        execute: async (args: unknown, options?: ToolExecuteOptions) => {
           this.logger.debug(`Executing tool: ${name}`);
-          return def.execute(args);
+          return def.execute(args, options);
         },
       };
     }

@@ -1,3 +1,4 @@
+import type { ChatArtifactProgress } from '../common/clients/chat-artifacts.client';
 import { z } from 'zod';
 
 // ── Request schemas ─────────────────────────────────────────
@@ -170,7 +171,8 @@ export interface TaskChatStreamEvent {
     | 'tool_result'
     | 'step'
     | 'retrieval_summary'
-    | 'conversation_id';
+    | 'conversation_id'
+    | 'artifact';
   content?: string;
   error?: string;
   step?: TaskStreamStepInfo;
@@ -188,6 +190,8 @@ export interface TaskChatStreamEvent {
     sources: string[];
     confidence: number;
   };
+  /** createArtifact progress, relayed from meeting-service. */
+  artifact?: ChatArtifactProgress;
   // Emitted once at stream start so clients can capture the id before any
   // chunk/tool event. The same id is also carried on `done.content` for
   // back-compat with the desktop client.
