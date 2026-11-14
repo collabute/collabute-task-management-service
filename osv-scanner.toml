@@ -1,0 +1,6 @@
+# deepmerge is pulled only by dev tooling (jest-config, fork-ts-checker-webpack-plugin
+# via @nestjs/cli); no production dependency reaches it. No patched release exists
+# through 4.3.1 (GHSA-gcqx-w48m-w2h4).
+[[IgnoredVulns]]
+id = "GHSA-gcqx-w48m-w2h4"
+reason = "Dev-only jest/nest-cli dependency; no fixed deepmerge release on npm yet."
