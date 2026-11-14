@@ -3,7 +3,7 @@ overrides:
   handlebars: 4.7.10
   '@opentelemetry/core': ^2.8.0
   '@opentelemetry/propagator-jaeger': 2.10.0
-  body-parser: 2.3.0
+  body-parser: 2.4.0
   '@grpc/grpc-js': 1.14.5
   brace-expansion: 5.0.12
   # CVE-2026-93687: npm has no release after 3.0.3. This build adds the depth guard.
@@ -13,21 +13,25 @@ overrides:
   baseline-browser-mapping: 2.11.23
   browserslist: 4.28.9
   esbuild: '>=0.28.1'
-  fast-uri: 3.1.8
+  fast-uri: 3.1.9
   form-data: ^4.0.6
   'js-yaml@>=3.0.0 <4.0.0': 3.15.2
   'js-yaml@>=4.0.0 <5.0.0': 4.3.2
+  # GHSA-3g3m-2fjr-6pw4 (glob) and GHSA-g3hv-75wg-m249 (minimatch): dev tooling only (jest, @nestjs/cli).
+  'glob@>=9.0.0 <14.0.2': ^14.0.2
   lodash: 4.18.1
-  multer: 2.4.0
-  'undici@>=7.28.0 <7.29.1': 7.29.1
+  'minimatch@>=7.0.0 <11.0.1': ^11.0.1
+  multer: 2.5.0
+  'undici@>=7.0.0 <7.30.1': 7.30.1
   path-to-regexp: 8.4.2
   protobufjs: 7.6.5
-  qs: 6.16.0
+  qs: 6.16.1
   uuid: ^11.1.1
   # October 2026 advisories (OSV): GHSA-5gmw-xhrv-c9v3 and GHSA-85c8-ppgw-ccpr (tinypool),
   # GHSA-jqcg-44mw-7w3h (proxy-addr), GHSA-jggr-w7fw-pc2j (fast-copy), GHSA-qqmp-wf37-98f9
   # (OpenTelemetry instrumentations, fixed in the auto-instrumentations-node 0.80.0 bundle).
   tinypool: 2.1.2
   proxy-addr: 2.0.8
+  systeminformation: 5.33.16
   fast-copy: 4.1.0
   '@opentelemetry/auto-instrumentations-node': 0.80.0
