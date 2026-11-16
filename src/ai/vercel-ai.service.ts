@@ -220,6 +220,10 @@ export class VercelAiService implements OnModuleDestroy {
 
       let textSinceLastToolResult = '';
       const toolCompletionRecords: ToolCompletionRecord[] = [];
+      // Calls whose input failed the tool's schema never run. The model gets
+      // the validation error and usually retries, so the client never sees
+      // them: a rejected createArtifact would otherwise show as a failed file.
+      const rejectedToolCallIds = new Set<string>();
       for await (const part of result.stream) {
         switch (part.type) {
           case 'text-delta':
@@ -229,6 +233,10 @@ export class VercelAiService implements OnModuleDestroy {
             }
             break;
           case 'tool-call':
+            if (part.invalid) {
+              rejectedToolCallIds.add(part.toolCallId);
+              break;
+            }
             yield {
               type: 'tool_call',
               toolCall: {
@@ -255,6 +263,10 @@ export class VercelAiService implements OnModuleDestroy {
               name: part.toolName,
               result: { error: String(part.error) },
             });
+            if (rejectedToolCallIds.has(part.toolCallId)) {
+              this.logger.warn(`Rejected tool input: ${part.toolName} - ${String(part.error)}`);
+              break;
+            }
             this.logger.error(`Tool error: ${part.toolName} - ${String(part.error)}`);
             yield {
               type: 'tool_result',
