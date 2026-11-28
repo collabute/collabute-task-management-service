@@ -8,7 +8,7 @@ alwaysApply: true
 **This service does NOT run migrations.**
 
 - Schema source of truth: `collabute-gateway/src/database/schema/`
-- Migrations apply automatically when the gateway container starts (`scripts/start.sh` → `scripts/migrate.ts`) on every gateway deploy, PROD and DEV
+- Migrations apply automatically when the gateway container starts (`scripts/start.sh` → `scripts/migrate.ts`) on every gateway deploy to PROD
 - This repo keeps schema **copies** for Drizzle types only.
 
 **Agents must not:**
