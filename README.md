@@ -456,10 +456,11 @@ Each integration follows the same pattern:
 
 The service runs on AWS as the `task-management` process, built from this repo's Dockerfile (infrastructure lives in the `collabute-infra` CDK app):
 
-- **PROD**: ECS Fargate behind an ALB at `https://tasks-api.collabute.ai`
-- **DEV**: the shared EC2 host (docker compose + Caddy) at `https://tasks-api-dev.collabute.ai`
+- **PROD**: ECS Fargate behind an ALB at `https://tasks-api.collabute.ai`, deployed on every push to `main` (`.github/workflows/deploy-aws.yml`)
 
-Health check: `GET /health`. Environment variables live in SSM Parameter Store at `/collabute/<prod|dev>/task-management/<KEY>`; change a value there, then redeploy the service.
+There is no DEV environment: merges to `develop` deploy nothing.
+
+Health check: `GET /health`. Environment variables live in SSM Parameter Store at `/collabute/prod/task-management/<KEY>`; change a value there, then redeploy the service.
 
 ### Docker
 
