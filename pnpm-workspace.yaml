@@ -39,3 +39,5 @@ overrides:
   # and ws 8.21.0 (via @google/genai and langsmith/openai).
   'cross-spawn@>=7.0.0 <7.1.0': 7.1.0
   'ws@>=8.0.0 <8.23.0': ^8.23.0
+  # GHSA-6jpm-p5cq-9q44 (terser, build tooling).
+  'terser@>=5.0.0 <5.51.3': ^5.51.3
