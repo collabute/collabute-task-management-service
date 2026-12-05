@@ -20,7 +20,8 @@ overrides:
   # GHSA-3g3m-2fjr-6pw4 (glob) and GHSA-g3hv-75wg-m249 (minimatch): dev tooling only (jest, @nestjs/cli).
   'glob@>=9.0.0 <14.0.2': ^14.0.2
   lodash: 4.18.1
-  'minimatch@>=7.0.0 <11.0.1': ^11.0.1
+  # GHSA-g3hv-75wg-m249 and GHSA-3924-r96c-gp9w. minimatch 3.x is left in place.
+  'minimatch@>=7.0.0 <11.0.10': 11.0.10
   multer: 2.5.0
   'undici@>=7.0.0 <7.30.1': 7.30.1
   path-to-regexp: 8.4.2
@@ -37,7 +38,8 @@ overrides:
   '@opentelemetry/auto-instrumentations-node': 0.80.0
   # December 2026 advisories (OSV): cross-spawn 7.0.6 (critical, dev tooling via jest/glob)
   # and ws 8.21.0 (via @google/genai and langsmith/openai).
-  'cross-spawn@>=7.0.0 <7.1.0': 7.1.0
+  # GHSA-w3gc-668g-rf8f: 7.1.0 is still vulnerable. Stay on cross-spawn 7.x.
+  'cross-spawn@>=7.0.0 <7.1.2': 7.1.2
   'ws@>=8.0.0 <8.23.0': ^8.23.0
   # GHSA-6jpm-p5cq-9q44 (terser, build tooling).
   'terser@>=5.0.0 <5.51.3': ^5.51.3
