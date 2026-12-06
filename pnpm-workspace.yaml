@@ -18,7 +18,11 @@ overrides:
   'js-yaml@>=3.0.0 <4.0.0': 3.15.2
   'js-yaml@>=4.0.0 <5.0.0': 4.3.2
   # GHSA-3g3m-2fjr-6pw4 (glob) and GHSA-g3hv-75wg-m249 (minimatch): dev tooling only (jest, @nestjs/cli).
-  'glob@>=9.0.0 <14.0.2': ^14.0.2
+  # CVE-2026-144291 (GHSA-c6wh-w8c3-cv3g): every glob <= 14.0.5 drops absolute ignore rules when the root
+  # path has braces. Jest 29 still pulls glob 7.2.3; 14.0.6 keeps the sync API it uses.
+  'glob@<14.0.6': 14.0.6
+  # test-exclude 6 (Jest coverage) calls glob's callback API, which glob 9+ removed; 7.x uses the current API.
+  'test-exclude@<7.0.0': 7.0.1
   lodash: 4.18.1
   # GHSA-g3hv-75wg-m249 and GHSA-3924-r96c-gp9w. minimatch 3.x is left in place.
   'minimatch@>=7.0.0 <11.0.10': 11.0.10
